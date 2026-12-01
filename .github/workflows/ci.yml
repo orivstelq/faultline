@@ -1,0 +1,92 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faultline-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  native:
+    name: Native checks / ${{ matrix.target }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-amd64, runner: ubuntu-24.04, race: true, binary: faultline}
+          - {target: linux-arm64, runner: ubuntu-24.04-arm, race: true, binary: faultline}
+          - {target: macos-amd64, runner: macos-15-intel, race: true, binary: faultline}
+          - {target: macos-arm64, runner: macos-15, race: true, binary: faultline}
+          - {target: windows-amd64, runner: windows-2025, race: false, binary: faultline.exe}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .github/go-version
+      - name: Formatting and modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted=$(gofmt -l cmd internal)
+          if [[ -n "$unformatted" ]]; then printf '%s\n' "$unformatted"; exit 1; fi
+          empty_tree=$(git hash-object -t tree --stdin </dev/null)
+          git diff --check "$empty_tree" HEAD
+          go mod verify
+      - run: go vet ./...
+      - run: go test -count=1 -timeout=4m ./...
+      - if: matrix.race
+        run: go test -race -count=1 -timeout=5m ./...
+      - name: Windows race checks when MinGW supports them
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -x /c/msys64/mingw64/bin/gcc.exe ]]; then
+            export PATH="/c/msys64/mingw64/bin:$PATH"
+          fi
+          if command -v gcc >/dev/null && [[ "$(gcc -dumpmachine)" == x86_64-* ]] &&
+             [[ "$(gcc -print-file-name=libsynchronization.a)" != libsynchronization.a ]]; then
+            CGO_ENABLED=1 go test -race -count=1 -timeout=5m ./...
+          else
+            echo "::notice::Windows race tests NOT RUN: compatible MinGW compiler unavailable"
+          fi
+      - name: Build and smoke test
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+          SMOKE_BINARY: ${{ matrix.binary }}
+        run: |
+          go build -trimpath -buildvcs=false -o "$SMOKE_BINARY" ./cmd/faultline
+          python scripts/smoke.py --binary "$SMOKE_BINARY"
+
+  vulnerabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .github/go-version
+      - name: Scan source and platform-specific calls
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            echo "Scanning $target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 "$(go env GOPATH)/bin/govulncheck" ./...
+          done

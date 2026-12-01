@@ -107,8 +107,7 @@ func TestConcurrentBatchesRespectWorkerLimit(t *testing.T) {
 		close(release[wave])
 	}
 	result := receive(t, resultCh)
-	if result.Outcome != Completed || result.PeakInFlight != width || len(result.Deliveries) != count ||
-		result.MaxBatchDispatchSpread <= 0 {
+	if result.Outcome != Completed || result.PeakInFlight != width || len(result.Deliveries) != count {
 		t.Fatalf("got %s, peak %d, %d attempts, spread %s", result.Outcome, result.PeakInFlight,
 			len(result.Deliveries), result.MaxBatchDispatchSpread)
 	}
@@ -118,13 +117,24 @@ func TestConcurrentBatchesRespectWorkerLimit(t *testing.T) {
 	dispatches, completions := make([]bool, count+1), make([]bool, count+1)
 	for i, entry := range result.Deliveries {
 		if entry.Sequence != i+1 || !entry.ReadComplete || entry.Status != http.StatusNoContent ||
-			entry.Duration <= 0 || entry.Elapsed+entry.Duration != entry.CompletionOffset ||
+			entry.Duration < 0 || entry.Elapsed+entry.Duration != entry.CompletionOffset ||
 			entry.DispatchOrder <= 0 || entry.DispatchOrder > count || entry.CompletionOrder <= 0 || entry.CompletionOrder > count ||
 			dispatches[entry.DispatchOrder] || completions[entry.CompletionOrder] {
 			t.Fatalf("unexpected observation for slot %d: %+v", i+1, entry)
 		}
 		dispatches[entry.DispatchOrder] = true
 		completions[entry.CompletionOrder] = true
+	}
+	var spread time.Duration
+	for batch := range slices.Chunk(result.Deliveries, width) {
+		first, last := batch[0].Elapsed, batch[0].Elapsed
+		for _, delivery := range batch[1:] {
+			first, last = min(first, delivery.Elapsed), max(last, delivery.Elapsed)
+		}
+		spread = max(spread, last-first)
+	}
+	if result.MaxBatchDispatchSpread != spread {
+		t.Fatalf("dispatch spread %s, want %s", result.MaxBatchDispatchSpread, spread)
 	}
 }
 

@@ -169,10 +169,7 @@ request:
 func TestTimingConditionsWithoutAssertionRows(t *testing.T) {
 	for _, reason := range []string{"overlap_not_observed", "dispatch_window_exceeded"} {
 		t.Run(reason, func(t *testing.T) {
-			r, err := Load(context.Background(), "../../docs/report-example.json")
-			if err != nil {
-				t.Fatal(err)
-			}
+			r := exampleReport(t)
 			if reason == "overlap_not_observed" {
 				r.PeakInFlight = 1
 				first := &r.Deliveries[0]
@@ -204,6 +201,12 @@ func TestRejectContradictoryReports(t *testing.T) {
 			r.Counts.StatusMismatches = 1
 			r.Verification.Verdict, r.Verification.Reason, r.ExitCode = execute.Fail, "delivery_status_mismatch", 3
 		}},
+		{"completed redirect", func(r *Report) { r.Deliveries[0].Status = 307 }},
+		{"out of order dispatch timestamps", func(r *Report) {
+			r.Deliveries[0].DispatchOrder, r.Deliveries[1].DispatchOrder = r.Deliveries[1].DispatchOrder, r.Deliveries[0].DispatchOrder
+		}},
+		{"wrong batch dispatch spread", func(r *Report) { r.MaxBatchDispatchSpread++ }},
+		{"impossible client peak", func(r *Report) { r.PeakInFlight = 1 }},
 		{"completed with delivery error", func(r *Report) { r.Deliveries[0].Error = "request_timeout" }},
 		{"failed without corresponding delivery error", func(r *Report) {
 			r.Outcome, r.Reason, r.ExitCode = execute.Failed, "connection_refused", 1
@@ -234,10 +237,7 @@ func TestRejectContradictoryReports(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := Load(context.Background(), "../../docs/report-example.json")
-			if err != nil {
-				t.Fatal(err)
-			}
+			r := exampleReport(t)
 			tt.change(&r)
 			data, err := json.Marshal(r)
 			if err != nil {
@@ -247,5 +247,18 @@ func TestRejectContradictoryReports(t *testing.T) {
 				t.Fatal("accepted contradictory report")
 			}
 		})
+	}
+}
+
+func TestEqualTimingOffsetsPreservePossiblePeak(t *testing.T) {
+	r := exampleReport(t)
+	for i := range r.Deliveries {
+		d := &r.Deliveries[i]
+		d.DispatchOffset, d.CompletionOffset, d.Duration = 100, 100, 0
+	}
+	r.MaxBatchDispatchSpread = 0
+	for _, peak := range []int{1, 2} {
+		r.PeakInFlight = peak
+		roundTrip(t, r)
 	}
 }

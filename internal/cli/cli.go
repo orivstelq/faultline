@@ -7,11 +7,10 @@ import (
 	"io"
 	"strings"
 
+	"github.com/orivstelq/faultline/internal/buildinfo"
 	"github.com/orivstelq/faultline/internal/report"
 	"github.com/orivstelq/faultline/internal/scenario"
 )
-
-const version = report.FaultlineVersion
 
 const help = `Faultline runs bounded HTTP scenarios against literal loopback targets.
 
@@ -67,7 +66,7 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 	case "version", "--version":
 		if len(args) == 1 {
-			return write(stdout, stderr, "faultline "+version+"\n")
+			return write(stdout, stderr, "faultline "+buildinfo.Version()+"\n")
 		}
 	case "run", "plan", "replay":
 		return runScenario(ctx, args[0], args[1:], stdout, stderr)

@@ -1,8 +1,8 @@
 # Faultline architecture
 
-`cmd/faultline` handles interrupt cancellation. `internal/cli` handles arguments and output. `internal/report` defines the redacted JSON contract and report I/O. `internal/scenario` loads and validates YAML, `internal/execute` sends bounded HTTP requests, and `internal/demo` serves an isolated in-memory order backend. YAML is the only direct dependency.
+`cmd/faultline` handles Ctrl+C and termination notifications. Platform shutdown may still interrupt cleanup. `internal/cli` handles arguments and output. `internal/report` defines the redacted JSON contract and report I/O. `internal/scenario` loads and validates YAML, `internal/execute` sends bounded HTTP requests, and `internal/demo` serves an isolated in-memory order backend. YAML is the only direct dependency.
 
-Scenario loading uses a nonblocking open on Unix, checks that the opened file is the regular file inspected before opening, and bounds the read independently of the file size. This rejects directories, FIFOs, devices, and sockets as scenario inputs. Symlinks to regular files are supported. Scenario loading fails closed on non-Unix platforms. Safe Windows file loading is a release blocker.
+Scenario and report readers bound data independently of file size. Unix opens nonblocking and checks that the handle matches the regular file inspected before opening. Symlinks to regular files are supported on Unix. Windows amd64 resolves a local drive volume, then opens the relative path against its handle while refusing reparses. It checks the opened disk handle and rejects directories, DOS devices, alternate streams, UNC paths, namespace paths, and raw parent components (`..`). Use an absolute path for a file in a parent directory. Windows native runtime checks are a release gate. Other non-Unix targets fail closed.
 
 ## Scenario version 1
 
@@ -37,7 +37,7 @@ Durations use Go syntax, such as `250ms`. The overall timeout includes delays, e
 
 Accept dotted-decimal IPv4 in `127.0.0.0/8` and bracketed IPv6 loopback `::1`, including equivalent IPv6 spellings. An explicit port must be canonical decimal from 1 to 65535. Reject hostnames (including `localhost`), IPv4-mapped IPv6, zones, alternate IPv4 spellings, credentials, and non-HTTP(S) schemes. The target carries the origin only. The request path carries path and query.
 
-Execution revalidates the scenario and applies only the delivery or verification path and query to the validated origin. Both phases share a dedicated HTTP/1.1 transport that disables proxies, uses fresh connections, and validates the literal IP and port before dialing. It performs no DNS resolution and uses normal TLS certificate verification. Redirect statuses 300, 301, 302, 303, 305, 307, and 308 and protocol upgrade status 101 are rejected.
+Execution revalidates the scenario and applies only the delivery or verification path and query to the validated origin. Both phases share a dedicated HTTP/1.1 transport that disables proxies, uses fresh connections, and validates the literal IP and port before dialing. It performs no DNS resolution and uses normal TLS certificate verification. Redirect statuses 300, 301, 302, 303, 305, 307, and 308 and protocol upgrade status 101 are rejected. Final statuses outside 200–599 are rejected as transport errors.
 
 Loopback constrains Faultline's connections. The service receiving a request can still call external systems or modify external state.
 
@@ -80,7 +80,7 @@ See the [report and replay contract](reporting.md) and [exit code table](../READ
 
 The browser reads an optional startup report that the CLI validated once. File selection and drag-and-drop send JSON to a same-origin validation endpoint. The endpoint uses the same 2 MiB report reader and validator as replay, limits concurrent validations, and returns validated JSON or a fixed error. The listener has header, read, write, and idle timeouts. No endpoint accepts a filename, executes a scenario, or writes a report. The page renders report strings as text and derives its views from the validated JSON.
 
-The timeline draws observed transport intervals from the report's monotonic offsets. Chart positions are proportional and very short intervals receive a visible marker. The inspector keeps exact timings in interval details and raw JSON. Planned batch delays appear separately. The page holds the selected report in memory and makes no external requests.
+The timeline draws observed transport intervals from the report's monotonic offsets. Chart positions are proportional. A dot marks an interval too short to draw to scale. The inspector keeps exact timings in interval details and raw JSON. Planned batch delays appear separately. The page holds the selected report in memory and makes no external requests.
 
 ## Demo backend
 

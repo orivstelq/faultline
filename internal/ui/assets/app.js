@@ -77,11 +77,16 @@ function parseReport(text) {
     (token, quoted) => quoted ? token : JSON.stringify(token)));
 }
 
-function timeLabel(value) {
+function timeScale(ns) {
+  if (ns < 1000n) return [1n, " ns"];
+  if (ns < 1000000n) return [1000n, " µs"];
+  if (ns < 1000000000n) return [1000000n, " ms"];
+  return [1000000000n, " s"];
+}
+
+function timeLabel(value, scale) {
   const ns = BigInt(value);
-  if (ns < 1000n) return ns + " ns";
-  const [divisor, unit] = ns < 1000000n ? [1000n, " µs"] :
-    ns < 1000000000n ? [1000000n, " ms"] : [1000000000n, " s"];
+  const [divisor, unit] = scale || timeScale(ns);
   const rounded = (ns * 100n + divisor / 2n) / divisor;
   const decimal = String(rounded % 100n).padStart(2, "0").replace(/0+$/, "");
   return rounded / 100n + (decimal ? "." + decimal : "") + unit;
@@ -153,6 +158,9 @@ function renderDeliveries(report) {
   });
 }
 
+const ASSERTION_PAGE_SIZE = 100;
+let assertionPage = 0;
+
 function renderAssertions(verification, counts) {
   const assertions = verification.assertions;
   byID("assertion-count").textContent = assertions.length;
@@ -163,12 +171,38 @@ function renderAssertions(verification, counts) {
   byID("assertion-summary").textContent = http +
     counts.matched + " matched · " + counts.mismatch + " mismatch · " + counts.missing +
     " missing · " + counts.not_evaluated + " not evaluated";
-  rows("assertion-rows", assertions, (assertion) => {
+  renderAssertionPage(assertions, 0);
+}
+
+function renderAssertionPage(assertions, page) {
+  const last = Math.max(0, Math.ceil(assertions.length / ASSERTION_PAGE_SIZE) - 1);
+  assertionPage = Math.max(0, Math.min(page, last));
+  const start = assertionPage * ASSERTION_PAGE_SIZE;
+  const end = Math.min(assertions.length, start + ASSERTION_PAGE_SIZE);
+  const table = byID("assertion-table");
+  table.scrollTop = 0;
+  byID("assertion-pages").hidden = last === 0;
+  byID("assertion-range").textContent = (start + 1) + "–" + end + " of " + assertions.length;
+  byID("assertion-first").disabled = byID("assertion-prev").disabled = assertionPage === 0;
+  byID("assertion-last").disabled = byID("assertion-next").disabled = assertionPage === last;
+  rows("assertion-rows", assertions.slice(start, end), (assertion) => {
     const row = element("tr");
     const outcome = cell();
     outcome.append(chip(assertion.outcome));
     row.append(cell("#" + assertion.id, true), outcome);
     return row;
+  });
+}
+
+for (const [id, getPage] of Object.entries({
+  first: () => 0, prev: () => assertionPage - 1, next: () => assertionPage + 1,
+  last: (count) => Math.ceil(count / ASSERTION_PAGE_SIZE) - 1,
+})) {
+  const button = byID("assertion-" + id);
+  button.addEventListener("click", () => {
+    const items = currentReport.verification.assertions;
+    renderAssertionPage(items, getPage(items.length));
+    if (button.disabled) byID("assertion-" + (assertionPage === 0 ? "next" : "prev")).focus();
   });
 }
 
@@ -207,7 +241,9 @@ function intervalDetails(d) {
     d.completion_offset_ns + " ns · " + d.duration_ns + " ns duration";
 }
 
-function renderTimeline(report) {
+function renderTimeline(report, keepSelection = false) {
+  const previous = keepSelection ? selectedBar?.dataset.sequence : undefined;
+  const restoreFocus = previous && document.activeElement === selectedBar;
   const graph = byID("timeline");
   const attempts = report.deliveries.filter((d) => d.attempted);
   graph.replaceChildren();
@@ -220,6 +256,8 @@ function renderTimeline(report) {
     "Planned deliveries are listed in the Plan tab." : "No delivery attempts were recorded.";
   byID("interval").textContent = attempts.length ?
     "Max batch dispatch spread: " + timeLabel(report.max_batch_dispatch_spread_ns) : "No observed timing.";
+  const markerLegend = byID("short-intervals");
+  markerLegend.hidden = true;
   if (!attempts.length) return;
 
   const end = attempts.reduce((max, d) => {
@@ -230,7 +268,8 @@ function renderTimeline(report) {
   const narrow = width < 550;
   const left = narrow ? 34 : 59;
   const right = width - (narrow ? 80 : 90);
-  const tickCount = narrow ? 2 : 4;
+  const tickCount = end < 4n ? Math.max(1, Number(end)) : (narrow ? 2 : 4);
+  const scale = timeScale(end);
   const height = 39 + attempts.length * 27;
   const x = (ns) => end === 0n ? left : left + (right - left) * Number(ns) / Number(end);
   graph.setAttribute("viewBox", "0 0 " + width + " " + height);
@@ -240,11 +279,12 @@ function renderTimeline(report) {
     const position = left + (end === 0n ? 0 : (right - left) * i / tickCount);
     items.append(
       svg("line", {x1: position, x2: position, y1: 29, y2: height - 8, class: "grid"}),
-      svg("text", {x: position, y: 18, class: "tick", "text-anchor": i ? "middle" : "start"}, timeLabel(offset)),
+      svg("text", {x: position, y: 18, class: "tick", "text-anchor": i ? "middle" : "start"}, timeLabel(offset, scale)),
     );
   }
   items.append(svg("line", {x1: left, x2: right, y1: 29, y2: 29, class: "axis"}));
   const bars = [];
+  let restored;
   for (const [index, d] of attempts.entries()) {
     const y = 46 + index * 27;
     const start = x(d.dispatch_offset_ns);
@@ -255,11 +295,16 @@ function renderTimeline(report) {
       svg("text", {x: narrow ? 7 : 13, y: y + 4, class: "lane"}, "#" + d.sequence),
       svg("text", {x: right + 12, y: y + 4, class: "tick"}, timeLabel(d.duration_ns)),
     );
-    const bar = svg("rect", {
-      x: start, y: y - 6, width: Math.max(2, finish - start), height: 12, rx: 2,
-      class: "interval" + (d.error_code ? " failed" : ""), tabindex: index === 0 ? 0 : -1,
+    const isPoint = finish - start < 2;
+    if (isPoint) markerLegend.hidden = false;
+    const shape = isPoint ? {cx: (start + finish) / 2, cy: y, r: 2.5} :
+      {x: start, y: y - 6, width: finish - start, height: 12, rx: 2};
+    const bar = svg(isPoint ? "circle" : "rect", {
+      ...shape, class: "interval" + (d.error_code ? " failed" : ""),
+      tabindex: index === 0 ? 0 : -1, "data-sequence": d.sequence,
       role: "button", "aria-label": description, "aria-pressed": "false",
     });
+    if (previous === String(d.sequence)) restored = [d, bar];
     bar.append(svg("title", {}, description));
     bar.addEventListener("click", () => selectInterval(d, bar));
     bar.addEventListener("keydown", (event) => {
@@ -277,6 +322,11 @@ function renderTimeline(report) {
     items.append(bar);
   }
   graph.append(items);
+  if (restored) {
+    bars[0].setAttribute("tabindex", "-1");
+    selectInterval(...restored);
+    if (restoreFocus) restored[1].focus({preventScroll: true});
+  }
 }
 
 function showReport(text, filename) {
@@ -293,17 +343,36 @@ function showReport(text, filename) {
   byID("report").hidden = false;
   byID("empty").hidden = true;
   renderTimeline(report);
+  updateScrollHints();
   byID("report-footer").textContent = "Report schema " + report.schema_version +
     " · Planner " + report.planner_version + " · Faultline " + report.faultline_version;
 }
 
+function updateScrollHints() {
+  for (const table of document.querySelectorAll("[data-scroll-hint]")) {
+    byID(table.dataset.scrollHint).hidden = table.scrollWidth <= table.clientWidth;
+  }
+}
+
+let resizeFrame;
+let lastWidth = document.documentElement.clientWidth;
 window.addEventListener("resize", () => {
-  if (currentReport) renderTimeline(currentReport);
+  if (resizeFrame !== undefined) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = undefined;
+    const width = document.documentElement.clientWidth;
+    if (currentReport && width !== lastWidth) {
+      renderTimeline(currentReport, true);
+      updateScrollHints();
+    }
+    lastWidth = width;
+  });
 });
 
 function notice(message, kind = "error") {
   const banner = byID("status");
-  banner.textContent = message;
+  banner.textContent = kind === "error" && currentReport ?
+    message + " The previous report is still displayed." : message;
   banner.dataset.kind = kind;
   banner.hidden = !message;
 }
@@ -386,6 +455,7 @@ function showTab(tab) {
     item.tabIndex = selected ? 0 : -1;
     byID(item.getAttribute("aria-controls")).hidden = !selected;
   }
+  updateScrollHints();
 }
 for (const [index, tab] of tabs.entries()) {
   tab.addEventListener("click", () => showTab(tab));

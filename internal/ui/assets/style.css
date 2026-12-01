@@ -99,6 +99,7 @@ h2 { font-size: 16px; font-weight: 650; letter-spacing: -.015em; }
 .tab-strip button[aria-selected="true"] { border-color: var(--accent); color: var(--ink); font-weight: 650; }
 .tab-strip button:focus-visible { outline-offset: -3px; }
 .tab-strip button span { color: var(--dim); font: 10px var(--mono); }
+.scroll-hint { padding: 8px 16px; color: var(--muted); background: var(--surface-raised); border-bottom: 1px solid var(--line); font-size: 12px; }
 .table-scroll { overflow: auto; max-height: 390px; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; white-space: nowrap; }
 th, td { padding: 10px 16px; border-bottom: 1px solid #303539; }
@@ -109,6 +110,9 @@ tbody tr:nth-child(even) { background: #202427; }
 tbody tr.active { background: #28343c; }
 tbody tr.unattempted { color: var(--muted); }
 .chip { display: inline-block; border: 1px solid #42494d; border-radius: 4px; padding: 2px 5px; }
+.assertion-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border-top: 1px solid var(--line); padding: 8px 12px; }
+.assertion-pages span { color: var(--muted); margin-right: auto; }
+.assertion-pages button:disabled { opacity: .55; cursor: default; }
 .pane-caption { padding: 13px 16px; border-bottom: 1px solid var(--line); }
 .plan-meta { display: flex; flex-wrap: wrap; gap: 10px 20px; padding: 14px 16px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .plan-meta div { display: flex; gap: 7px; }

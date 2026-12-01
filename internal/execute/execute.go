@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -231,11 +232,11 @@ func exchange(ctx context.Context, transport *http.Transport, method, target str
 	defer response.Body.Close()
 
 	state := Response{Status: response.StatusCode}
-	switch response.StatusCode {
-	case 300, 301, 302, 303, 305, 307, 308:
-		return state, "redirect_rejected"
-	case http.StatusSwitchingProtocols:
-		return state, "protocol_upgrade_rejected"
+	if reason := BlockedResponseStatus(state.Status); reason != "" {
+		return state, reason
+	}
+	if state.Status < 200 || state.Status > 599 {
+		return state, "transport_error"
 	}
 	n, err := io.Copy(sink, io.LimitReader(response.Body, limit+1))
 	if n > limit {
@@ -246,6 +247,24 @@ func exchange(ctx context.Context, transport *http.Transport, method, target str
 	}
 	state.ReadComplete = true
 	return state, ""
+}
+
+// BlockedResponseStatus identifies statuses Faultline has never followed or read.
+func BlockedResponseStatus(status int) string {
+	switch status {
+	case 300, 301, 302, 303, 305, 307, 308:
+		return "redirect_rejected"
+	case http.StatusSwitchingProtocols:
+		return "protocol_upgrade_rejected"
+	default:
+		return ""
+	}
+}
+
+// WinSock reports native error numbers even though syscall also defines POSIX
+// names on Windows.
+func socketErrorIs(err error, errno syscall.Errno, winsock syscall.Errno) bool {
+	return errors.Is(err, errno) || (runtime.GOOS == "windows" && errors.Is(err, winsock))
 }
 
 func classify(ctx context.Context, err error) string {
@@ -259,13 +278,13 @@ func classify(ctx context.Context, err error) string {
 		return "destination_rejected"
 	case errors.As(err, &certificate):
 		return "tls_verification"
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case socketErrorIs(err, syscall.ECONNREFUSED, 10061):
 		return "connection_refused"
-	case errors.Is(err, syscall.ECONNRESET):
+	case socketErrorIs(err, syscall.ECONNRESET, 10054):
 		return "connection_reset"
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.EPIPE):
 		return "connection_closed"
-	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+	case socketErrorIs(err, syscall.ENETUNREACH, 10051), socketErrorIs(err, syscall.EHOSTUNREACH, 10065):
 		return "connection_unreachable"
 	}
 	// net/http exposes the header limit failure as an untyped diagnostic.
