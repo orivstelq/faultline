@@ -10,6 +10,7 @@ From the repository root with Python 3.10 or later:
 python3 -m venv site/.venv
 site/.venv/bin/python -m pip install -r site/requirements.txt
 site/.venv/bin/python site/build.py
+site/.venv/bin/python site/check.py
 site/.venv/bin/python -m http.server 8000 --bind 127.0.0.1 --directory site/dist
 ```
 

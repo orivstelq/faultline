@@ -28,6 +28,9 @@
 * { box-sizing: border-box; }
 
 body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
   margin: 0;
   background: var(--surface);
   color: var(--text);
@@ -130,6 +133,7 @@ code, pre, .version, .result-code, .article th {
 
 .intro h1 { max-width: 25ch; text-wrap: balance; }
 .intro p { max-width: 64ch; margin-top: 16px; color: var(--muted); }
+.intro .primary-action { font-weight: 650; }
 
 .demo { margin-top: 36px; }
 
@@ -214,16 +218,23 @@ code, pre, .version, .result-code, .article th {
 
 .inspector p { margin-top: 8px; color: var(--muted); }
 .screenshots { margin-top: 16px; }
-.screenshots a { display: block; border: 1px solid var(--line); }
-.screenshots img { width: 100%; }
-figcaption { margin-top: 6px; font-size: .875rem; color: var(--muted); }
+.screenshots img { width: 100%; border: 1px solid var(--line); }
+
+figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-top: 6px;
+  font-size: .875rem;
+  color: var(--muted);
+}
 
 .docs-layout {
   display: grid;
   grid-template-columns: 14rem minmax(0, 1fr);
   gap: 40px;
   padding-block: 40px 64px;
-  min-height: 74vh;
 }
 
 .side-nav {
@@ -260,6 +271,25 @@ figcaption { margin-top: 6px; font-size: .875rem; color: var(--muted); }
 .article h3, .article p, .article ul, .article ol, .article .scroll, .article table { margin-top: 12px; }
 .article h1 + h2 { margin-top: 0; }
 .article ul, .article ol { padding-left: 24px; }
+
+.section-nav {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding-block: 8px;
+  font-size: .875rem;
+}
+
+.article .section-nav p { margin: 0; font-weight: 650; }
+.article .section-nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.article .section-nav li { margin: 0; }
+
 .article li + li { margin-top: 4px; }
 
 .article p code, .article td code, .article li code {
@@ -310,7 +340,7 @@ pre.scroll {
 .docs-index h2 { font-size: 1.125rem; }
 .docs-index a { width: fit-content; font-size: 1rem; }
 
-.site-footer { border-top: 1px solid var(--line); }
+.site-footer { margin-top: auto; border-top: 1px solid var(--line); }
 
 .footer-inner {
   display: flex;

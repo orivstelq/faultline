@@ -1,6 +1,7 @@
 """Render the Faultline documentation as static HTML."""
 
 from html import escape
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import posixpath
@@ -193,6 +194,38 @@ def nav_groups(page, navigation=NAVIGATION, *, heading="p"):
     )
 
 
+class SectionHeadings(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.headings = []
+        self.anchor = None
+        self.text = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "h2":
+            self.anchor = dict(attrs).get("id")
+            self.text = []
+
+    def handle_data(self, data):
+        if self.anchor:
+            self.text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "h2" and self.anchor:
+            self.headings.append((self.anchor, "".join(self.text)))
+            self.anchor = None
+
+
+def section_navigation(page, body):
+    outline = SectionHeadings()
+    outline.feed(body)
+    outline.close()
+    if len(outline.headings) < 2:
+        return ""
+    links = "".join(f'<li>{a(page, "#" + anchor, title)}</li>' for anchor, title in outline.headings)
+    return f'<nav class="section-nav" aria-label="On this page"><p>On this page</p><ul>{links}</ul></nav>'
+
+
 def layout(page, title, body, version, *, documentation=False, description=""):
     def asset(name):
         return relative(page, f"assets/{name}")
@@ -216,7 +249,7 @@ def layout(page, title, body, version, *, documentation=False, description=""):
   <nav class="side-nav" aria-label="Documentation">{groups}</nav>
   <main id="main" tabindex="-1" class="article">
     <h1>{escape(title)}</h1>
-    {body}
+    {section_navigation(page, body)}{body}
   </main>
 </div>"""
     return f"""<!DOCTYPE html>
@@ -291,8 +324,11 @@ def home(evidence):
         image = f"assets/{mode}.png"
         screenshots.append(f"""
       <figure>
-        <a href="{image}"><img src="{image}" width="2000" height="640" alt="{description}"></a>
-        <figcaption>{title} · <code>{status}</code></figcaption>
+        <img src="{image}" width="2000" height="640" alt="{description}">
+        <figcaption>
+          <span>{title} · <code>{status}</code></span>
+          <a href="{image}" aria-label="View full-size screenshot of the {title.lower()}">View full size</a>
+        </figcaption>
       </figure>""")
     return f"""
 <main id="main" class="frame home" tabindex="-1">
@@ -300,6 +336,7 @@ def home(evidence):
     <h1>Reliability testing for event-driven backends.</h1>
     <p>Faultline schedules HTTP deliveries to a local service and checks the resulting state.
       Use it to test duplicate events, delivery order, and concurrency.</p>
+    <p class="primary-action">{a(page, doc("quickstart"), "Quickstart")}</p>
   </section>
 
   <section class="demo" aria-labelledby="duplicate-delivery">
@@ -316,7 +353,6 @@ def home(evidence):
 
   <nav class="start-links" aria-label="Getting started">
     {a(page, doc("installation"), "Installation")}
-    {a(page, doc("quickstart"), "Quickstart")}
     {a(page, doc("index"), "Technical documentation")}
   </nav>
 
