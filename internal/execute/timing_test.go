@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -37,26 +38,63 @@ func TestDeadlines(t *testing.T) {
 }
 
 func TestExecutionDelays(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-
-	s := parse(t, server.URL, "concurrency: 1", "concurrency: 1\n  initial_delay: 15ms\n  between_requests: 20ms")
-	result := run(t, context.Background(), s)
-	requireResult(t, result, Completed, "", 2, http.StatusNoContent)
-	first, second := result.Deliveries[0], result.Deliveries[1]
-	if first.Elapsed < 15*time.Millisecond || second.Elapsed-first.Elapsed-first.Duration < 20*time.Millisecond {
-		t.Fatalf("configured delays were not observed: %+v", result.Deliveries)
+	for _, expired := range []bool{false, true} {
+		name := "configured delays"
+		if expired {
+			name = "deadline between batches"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.Background()
+				result := Result{Plan: Plan{
+					Entries:     []PlanEntry{{ID: 1, Sequence: 1, Batch: 1}, {ID: 2, Sequence: 2, Batch: 2}},
+					Concurrency: 1, InitialDelay: 15 * time.Millisecond, BetweenBatches: 20 * time.Millisecond,
+				}}
+				budget := time.Second
+				if expired {
+					budget = 25 * time.Millisecond
+				}
+				runCtx, cancel := context.WithTimeout(ctx, budget)
+				defer cancel()
+				dispatch(ctx, runCtx, time.Now(), &result, func(context.Context, PlanEntry) (Response, string) {
+					return Response{Status: http.StatusNoContent, ReadComplete: true}, ""
+				})
+				if expired {
+					if result.Outcome != Incomplete || result.Reason != "overall_timeout" || len(result.Deliveries) != 1 ||
+						result.Deliveries[0].Status != http.StatusNoContent || !result.Deliveries[0].ReadComplete || result.Deliveries[0].Error != "" {
+						t.Fatalf("deadline between batches produced %+v", result)
+					}
+					return
+				}
+				requireResult(t, result, Completed, "", 2, http.StatusNoContent)
+				first, second := result.Deliveries[0], result.Deliveries[1]
+				if first.Elapsed != result.Plan.InitialDelay ||
+					second.Elapsed-first.CompletionOffset != result.Plan.BetweenBatches {
+					t.Fatalf("configured delays were not observed: %+v", result.Deliveries)
+				}
+			})
+		})
 	}
+}
 
-	s = parse(t, server.URL, "concurrency: 1", "concurrency: 1\n  initial_delay: 120ms\n  between_requests: 150ms",
-		"request_timeout: 1s, overall_timeout: 2s", "request_timeout: 150ms, overall_timeout: 200ms")
-	result = run(t, context.Background(), s)
-	if result.Outcome != Incomplete || result.Reason != "overall_timeout" || len(result.Deliveries) != 1 ||
-		result.Deliveries[0].Status != http.StatusNoContent || result.Deliveries[0].Error != "" {
-		t.Fatalf("overall deadline during the delay produced %+v", result)
-	}
+// pendingDeadline models a deadline whose timer has not signaled cancellation.
+type pendingDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (d pendingDeadline) Deadline() (time.Time, bool) { return d.at, true }
+
+func TestDispatchRejectsElapsedDeadline(t *testing.T) {
+	parent := context.Background()
+	now := time.Now()
+	ctx := pendingDeadline{Context: parent, at: now}
+	result := Result{Plan: Plan{Entries: []PlanEntry{{ID: 1, Sequence: 1, Batch: 1}}, Concurrency: 1}}
+	dispatch(parent, ctx, now, &result, func(context.Context, PlanEntry) (Response, string) {
+		t.Error("delivery started at or after the deadline")
+		return Response{}, ""
+	})
+	requireResult(t, result, Incomplete, "overall_timeout", 0, 0)
 }
 
 func TestCancellation(t *testing.T) {

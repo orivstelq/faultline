@@ -1,0 +1,23 @@
+{
+  "version": "0.1.0",
+  "scenario": "examples/concurrent-duplicate.yaml",
+  "help": "Faultline runs bounded HTTP scenarios against literal loopback targets.\n\nUsage:\n  faultline help\n  faultline version\n  faultline run <scenario> [--dry-run] [--format text|json] [--report FILE]\n  faultline plan <scenario> [--format text|json] [--report FILE]\n  faultline replay <scenario> --from REPORT [--format text|json] [--report FILE]\n  faultline ui [--report FILE] [--port PORT] [--open]\n  faultline demo [--mode buggy|fixed|race-buggy|race-fixed] [--port PORT]\n\nUse faultline run --help for command details.\n",
+  "runs": [
+    {
+      "mode": "race-buggy",
+      "events": 2,
+      "orders": 2,
+      "verdict": "FAIL",
+      "exit_code": 3,
+      "stdout": "execution     outcome=completed exit_code=3\ndeliveries    planned=2 attempted=2 headers_received=2 reads_completed=2 status_mismatches=0\nplan          concurrency=2 seed=- initial_delay_ns=0 between_batches_ns=0\nclient        peak_in_flight=2 max_batch_dispatch_spread_ns=5375\nverification  verdict=FAIL http_status=200 read_complete=true\nassertions    matched=1 mismatch=1 missing=0 not_evaluated=0\n\nseq  id  batch  delay_ns  dispatch  dispatch_ns  complete  complete_ns  duration_ns  http_status  read_complete  status_check  error_code\n1    1   1      0         2         40167        1         1397250      1357083      201          true           matched       -\n2    2   1      0         1         34792        2         1410250      1375458      201          true           matched       -\n"
+    },
+    {
+      "mode": "race-fixed",
+      "events": 2,
+      "orders": 1,
+      "verdict": "PASS",
+      "exit_code": 0,
+      "stdout": "execution     outcome=completed exit_code=0\ndeliveries    planned=2 attempted=2 headers_received=2 reads_completed=2 status_mismatches=0\nplan          concurrency=2 seed=- initial_delay_ns=0 between_batches_ns=0\nclient        peak_in_flight=2 max_batch_dispatch_spread_ns=16416\nverification  verdict=PASS http_status=200 read_complete=true\nassertions    matched=2 mismatch=0 missing=0 not_evaluated=0\n\nseq  id  batch  delay_ns  dispatch  dispatch_ns  complete  complete_ns  duration_ns  http_status  read_complete  status_check  error_code\n1    1   1      0         2         28208        1         646500       618292       201          true           matched       -\n2    2   1      0         1         11792        2         660458       648666       200          true           matched       -\n"
+    }
+  ]
+}

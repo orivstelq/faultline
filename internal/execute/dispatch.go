@@ -59,6 +59,8 @@ func dispatch(parent, runCtx context.Context, start time.Time, result *Result, s
 		result.Outcome, result.Reason = Failed, observed.failure
 	case runCtx.Err() != nil:
 		result.Outcome, result.Reason = stopped(parent)
+	case len(deliveries) != len(result.Plan.Entries) && deadlineReached(runCtx, time.Now()):
+		result.Outcome, result.Reason = stopped(parent)
 	case len(deliveries) != len(result.Plan.Entries):
 		result.Outcome, result.Reason = Incomplete, "delivery_incomplete"
 	default:
@@ -92,13 +94,20 @@ func runBatch(batch []PlanEntry, work func(PlanEntry, time.Time)) {
 	finished.Wait()
 }
 
+func deadlineReached(ctx context.Context, now time.Time) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && !now.Before(deadline)
+}
+
 func (o *observation) begin(ctx context.Context, sequence int) (Delivery, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if ctx.Err() != nil || o.failure != "" {
+	// Timer delivery can lag the deadline when the process is descheduled.
+	now := time.Now()
+	if ctx.Err() != nil || deadlineReached(ctx, now) || o.failure != "" {
 		return Delivery{}, false
 	}
-	elapsed := time.Since(o.start)
+	elapsed := now.Sub(o.start)
 	if o.batchStarts == 0 {
 		o.firstDispatch = elapsed
 	}
