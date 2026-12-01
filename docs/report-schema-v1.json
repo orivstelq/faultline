@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Faultline report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "planner_version", "faultline_version", "execution_outcome", "execution_reason", "exit_code", "plan", "deliveries", "verification", "counts", "peak_client_in_flight", "max_batch_dispatch_spread_ns"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "planner_version": {"const": 1},
+    "faultline_version": {"const": "0.1.0-dev"},
+    "execution_outcome": {"enum": ["planned", "completed", "failed", "incomplete", "canceled"]},
+    "execution_reason": {"enum": ["", "canceled", "overall_timeout", "request_timeout", "invalid_request", "destination_rejected", "tls_verification", "connection_refused", "connection_reset", "connection_closed", "connection_unreachable", "response_header_limit", "connection_failed", "transport_error", "redirect_rejected", "protocol_upgrade_rejected", "response_body_limit", "delivery_incomplete"]},
+    "exit_code": {"enum": [0, 1, 3, 130]},
+    "plan": {"$ref": "#/$defs/plan"},
+    "deliveries": {"type": "array", "items": {"$ref": "#/$defs/delivery"}, "minItems": 1, "maxItems": 1000},
+    "verification": {"$ref": "#/$defs/verification"},
+    "counts": {"$ref": "#/$defs/counts"},
+    "peak_client_in_flight": {"type": "integer", "minimum": 0, "maximum": 32},
+    "max_batch_dispatch_spread_ns": {"type": "integer", "minimum": 0}
+  },
+  "$defs": {
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scenario_version", "concurrency", "initial_delay_ns", "between_batches_ns", "order", "delay_mode", "max_jitter_ns", "seed", "entries"],
+      "properties": {"scenario_version": {"const": 1}, "concurrency": {"type": "integer", "minimum": 1, "maximum": 32}, "initial_delay_ns": {"type": "integer", "minimum": 0, "maximum": 30000000000}, "between_batches_ns": {"type": "integer", "minimum": 0, "maximum": 30000000000}, "order": {"enum": ["listed", "shuffle"]}, "delay_mode": {"enum": ["none", "explicit", "jitter"]}, "max_jitter_ns": {"type": "integer", "minimum": 0, "maximum": 30000000000}, "seed": {"type": ["string", "null"], "pattern": "^(0|[1-9][0-9]{0,19})$", "description": "Canonical decimal uint64, at most 18446744073709551615."}, "entries": {"type": "array", "items": {"$ref": "#/$defs/entry"}, "minItems": 1, "maxItems": 1000}}
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sequence", "id", "batch", "delay_ns"],
+      "properties": {"sequence": {"type": "integer", "minimum": 1, "maximum": 1000}, "id": {"type": "integer", "minimum": 1, "maximum": 1000}, "batch": {"type": "integer", "minimum": 1, "maximum": 1000}, "delay_ns": {"type": "integer", "minimum": 0, "maximum": 30000000000}}
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sequence", "attempted", "http_status", "read_complete", "status_check", "error_code", "dispatch_order", "completion_order", "dispatch_offset_ns", "completion_offset_ns", "duration_ns"],
+      "properties": {"sequence": {"type": "integer", "minimum": 1, "maximum": 1000}, "attempted": {"type": "boolean"}, "http_status": {"type": "integer", "minimum": 0, "maximum": 999}, "read_complete": {"type": "boolean"}, "status_check": {"enum": ["matched", "mismatch", "not_evaluated"]}, "error_code": {"enum": ["", "canceled", "overall_timeout", "request_timeout", "invalid_request", "destination_rejected", "tls_verification", "connection_refused", "connection_reset", "connection_closed", "connection_unreachable", "response_header_limit", "connection_failed", "transport_error", "redirect_rejected", "protocol_upgrade_rejected", "response_body_limit"]}, "dispatch_order": {"type": "integer", "minimum": 0, "maximum": 1000}, "completion_order": {"type": "integer", "minimum": 0, "maximum": 1000}, "dispatch_offset_ns": {"type": "integer", "minimum": 0}, "completion_offset_ns": {"type": "integer", "minimum": 0}, "duration_ns": {"type": "integer", "minimum": 0}}
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict", "reason", "http_status", "read_complete", "assertions"],
+      "properties": {"verdict": {"enum": ["PASS", "FAIL", "INCONCLUSIVE", "NOT_EVALUATED"]}, "reason": {"enum": ["", "canceled", "overall_timeout", "request_timeout", "invalid_request", "destination_rejected", "tls_verification", "connection_refused", "connection_reset", "connection_closed", "connection_unreachable", "response_header_limit", "connection_failed", "transport_error", "redirect_rejected", "protocol_upgrade_rejected", "response_body_limit", "delivery_incomplete", "overlap_not_observed", "dispatch_window_exceeded", "delivery_status_mismatch", "verification_http_status", "invalid_json", "missing_evidence"]}, "http_status": {"type": "integer", "minimum": 0, "maximum": 999}, "read_complete": {"type": "boolean"}, "assertions": {"type": "array", "items": {"$ref": "#/$defs/assertion"}, "minItems": 0, "maxItems": 16384}}
+    },
+    "assertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "outcome"],
+      "properties": {"id": {"type": "integer", "minimum": 1, "maximum": 16384}, "outcome": {"enum": ["matched", "mismatch", "missing", "not_evaluated"]}}
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["planned", "attempted", "headers_received", "reads_completed", "status_mismatches", "assertions"],
+      "properties": {"planned": {"type": "integer", "minimum": 1, "maximum": 1000}, "attempted": {"type": "integer", "minimum": 0, "maximum": 1000}, "headers_received": {"type": "integer", "minimum": 0, "maximum": 1000}, "reads_completed": {"type": "integer", "minimum": 0, "maximum": 1000}, "status_mismatches": {"type": "integer", "minimum": 0, "maximum": 1000}, "assertions": {"type": "object", "additionalProperties": false, "required": ["matched", "mismatch", "missing", "not_evaluated"], "properties": {"matched": {"type": "integer", "minimum": 0, "maximum": 16384}, "mismatch": {"type": "integer", "minimum": 0, "maximum": 16384}, "missing": {"type": "integer", "minimum": 0, "maximum": 16384}, "not_evaluated": {"type": "integer", "minimum": 0, "maximum": 16384}}}}
+    }
+  }
+}

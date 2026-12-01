@@ -49,7 +49,8 @@ type Delivery struct {
 	CompletionOffset time.Duration
 	Duration         time.Duration
 	Response
-	Error string
+	Error       string
+	StatusCheck AssertionOutcome
 }
 
 type Response struct {
@@ -76,9 +77,11 @@ func Run(parent context.Context, s scenario.Scenario) (Result, error) {
 	defer cancel()
 	start := time.Now()
 	result := Result{Plan: makePlan(e)}
+	result.Verification.Assertions = make([]AssertionOutcome, len(s.StateAssertions))
 	result.Verification.Verdict = NotEvaluated
 	if s.Verification != nil {
-		result.Verification = VerificationResult{Verdict: Inconclusive, Reason: "delivery_incomplete"}
+		result.Verification.Verdict = Inconclusive
+		result.Verification.Reason = "delivery_incomplete"
 	}
 
 	transport := newTransport()
@@ -110,7 +113,51 @@ func Run(parent context.Context, s scenario.Scenario) (Result, error) {
 			result.Verification = verify(parent, ctx, transport, *origin, s)
 		}
 	}
+	for i := range result.Deliveries {
+		result.Deliveries[i].StatusCheck = statusCheck(s, result.Deliveries[i].Response)
+		if result.Deliveries[i].StatusCheck == Mismatch && result.Outcome == Completed && result.Verification.Reason != "canceled" {
+			result.Verification.Verdict = Fail
+			result.Verification.Reason = "delivery_status_mismatch"
+		}
+	}
+	if result.Outcome == Completed && len(s.Request.ExpectedStatuses) > 0 && result.Verification.Verdict == NotEvaluated {
+		result.Verification.Verdict = Pass
+	}
+	if result.Outcome != Completed && len(s.Request.ExpectedStatuses) > 0 && s.Verification == nil {
+		result.Verification.Verdict = Inconclusive
+		result.Verification.Reason = "delivery_incomplete"
+	}
 	return result, nil
+}
+
+func statusCheck(s scenario.Scenario, response Response) AssertionOutcome {
+	if (response.Status == 0 && !response.ReadComplete) || len(s.Request.ExpectedStatuses) == 0 {
+		return ""
+	}
+	for _, expected := range s.Request.ExpectedStatuses {
+		if int(expected) == response.Status {
+			return Matched
+		}
+	}
+	return Mismatch
+}
+
+// ExitCode is the process status for an execution whose output was delivered.
+func (r Result) ExitCode() int {
+	switch {
+	case r.Outcome == Canceled || r.Verification.Reason == "canceled":
+		return 130
+	case r.Outcome != Completed:
+		return 1
+	}
+	switch r.Verification.Verdict {
+	case Pass, NotEvaluated:
+		return 0
+	case Fail:
+		return 3
+	default:
+		return 1
+	}
 }
 
 func sameOriginURL(origin url.URL, rawPath string) string {

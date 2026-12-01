@@ -49,14 +49,18 @@ Start `./faultline demo --mode race-buggy --port 8083` or `./faultline demo --mo
 
 Run each example with `./faultline run <scenario>`. The concurrent duplicate example uses a demo-only rendezvous to make the check-then-act bug reproducible. It also requires observed client overlap and a dispatch window of at most 200 ms. An unmet condition makes the verdict `INCONCLUSIVE`.
 
+## JSON reports and replay
+
+Use `run <scenario> --format json --report FILE` to write a structured report to stdout and a new file. Use `plan <scenario>` to compute the schedule without opening network connections. Use `replay <scenario> --from FILE` to check the plan against a saved report and run the supplied scenario. See [Structured reports and replay](docs/reporting.md) for the full command syntax and JSON contract.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Completed delivery with `PASS` or `NOT_EVALUATED`. Also help, version, valid dry-run, and clean demo shutdown. |
-| `1` | Inconclusive verification, runtime failure, or invalid scenario. |
+| `0` | Completed delivery with `PASS` or `NOT_EVALUATED`. Also help, version, valid dry-run or plan, and clean demo shutdown. |
+| `1` | Inconclusive verification, runtime or output failure, or invalid scenario or report. |
 | `2` | Invalid CLI usage. |
-| `3` | Verification `FAIL` based on valid evidence. |
+| `3` | Verification `FAIL` from a delivery status or state assertion mismatch. |
 | `130` | Delivery or verification canceled, including by Ctrl+C. |
 
 Summaries go to stdout. Usage, setup, and validation diagnostics go to stderr. Loopback services can still modify external systems. Use an isolated service when testing requests that change state. See [architecture](docs/architecture.md) for limits and delivery semantics.

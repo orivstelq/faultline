@@ -1,6 +1,7 @@
 version: 1
 target: http://127.0.0.1:8083
 request:
+  expected_statuses: [200, 201]
   method: POST
   path: /order-events
   headers:

@@ -1,6 +1,6 @@
 # Faultline architecture
 
-`cmd/faultline` handles interrupt cancellation. `internal/cli` handles arguments, exit codes, and redacted output. `internal/scenario` loads and validates YAML, `internal/execute` sends bounded HTTP requests, and `internal/demo` serves an isolated in-memory order backend. YAML is the only direct dependency.
+`cmd/faultline` handles interrupt cancellation. `internal/cli` handles arguments and output. `internal/report` defines the redacted JSON contract and report I/O. `internal/scenario` loads and validates YAML, `internal/execute` sends bounded HTTP requests, and `internal/demo` serves an isolated in-memory order backend. YAML is the only direct dependency.
 
 Scenario loading uses a nonblocking open on Unix, checks that the opened file is the regular file inspected before opening, and bounds the read independently of the file size. This rejects directories, FIFOs, devices, and sockets as scenario inputs. Symlinks to regular files are supported. Scenario loading fails closed on non-Unix platforms. Safe Windows file loading is a release blocker.
 
@@ -15,6 +15,7 @@ One YAML mapping is allowed per file, up to 256 KiB and 16 nesting levels below 
 | `request.method` | Required. One of GET, HEAD, POST, PUT, PATCH, DELETE, or OPTIONS. |
 | `request.path` | Required. Starts with a single slash and may contain a query. It must be possible to send the path and query verbatim. Use percent escapes where appropriate. Fragments and backslashes are rejected. |
 | `request.headers` | Optional mapping of HTTP header names to strings. Names must be unique case-insensitively. Host, framing, hop-by-hop, and proxy headers are reserved. |
+| `request.expected_statuses` | Optional nonempty list of unique final HTTP status codes from 200 to 599, excluding rejected redirects. Each delivery with a confirmed response must match one of the codes. |
 | `request.body` | Optional string, including an empty string. Use a block scalar or quote structured content. |
 | `request.event_bodies` | Optional list of strings, mutually exclusive with `body`. It must have exactly `request_count` entries. |
 | `execution.request_count` | Required, 1–1000. Repeats `body` this many times or sends each listed body exactly once. |
@@ -46,9 +47,9 @@ The planner assigns IDs from the original body-list positions or repetition numb
 
 Each delivery uses the configured method, request target, headers, and selected body. It preserves any event ID in that body. The engine caps connections per host at the worker count and uses them once. It performs no application retries. A delivery error stops new scheduling and cancels and joins in-flight workers. Already attempted deliveries retain their observations. A server may have committed an effect before a connection failed. Exactly-once delivery is outside the protocol guarantee.
 
-An attempt begins when the engine submits a delivery to the transport. Headers count once the transport returns a final HTTP status. A completed response read also requires the body to finish within the configured byte limit. The transport caps response headers at 64 KiB and disables automatic decompression. Deliveries discard bodies. Verification temporarily holds its bounded JSON document. Both read at most one extra body byte to detect overflow. Summaries use monotonic timings and fixed error classifications.
+A client attempt begins when its dispatch observation is recorded, immediately before the engine prepares and submits the HTTP request. Its completion is recorded after exchange and response handling return, including error handling within the exchange. Response headers count once the transport returns a final HTTP status. A completed response read also requires the body to finish within the configured byte limit. The transport caps response headers at 64 KiB and disables automatic decompression. Deliveries discard bodies. Verification temporarily holds its bounded JSON document. Both read at most one extra body byte to detect overflow.
 
-Rows stay in plan order and include planned IDs, batch-relative delays, and observed dispatch and completion ranks and monotonic offsets. An in-flight delivery spans the client transport attempt through response handling, including dial and local scheduling. Peak in-flight counts concurrent client intervals. Batch dispatch spread is the difference between first and last observed client dispatch within a batch, with zero for one attempt. The summary reports the maximum across batches. These measurements cannot establish overlap in the server.
+Dispatch and completion ranks are one-based and counted independently across the run. Offsets use the same monotonic run origin, sampled before live plan generation and any initial delay. Duration is completion offset minus dispatch offset. Peak client in-flight counts the interval from a recorded dispatch until its recorded completion. Batch dispatch spread is the difference between the first and last observed client dispatch in each batch, with zero for fewer than two attempts. Reports show the maximum spread across batches. Dialing, body handling, and client scheduling are included in these observations, which cannot establish server-side overlap.
 
 Delivery completes when every planned response is fully read within its limits, including 4xx and 5xx responses. A delivery error ends execution as failed. Overall deadline expiry during delivery ends it as incomplete. Interrupt or caller cancellation during delivery ends it as canceled. The verification phase has a separate outcome.
 
@@ -64,15 +65,17 @@ The `equals` value may be a string, a JSON-syntax number, a boolean, or explicit
 
 | Verdict | Meaning |
 | --- | --- |
-| `PASS` | Every assertion resolved and matched. |
-| `FAIL` | Every assertion resolved and at least one value mismatched. |
-| `INCONCLUSIVE` | Delivery was incomplete, a required concurrency condition was unmet, evidence was unavailable or invalid, a path was missing, or verification was interrupted or timed out. Missing evidence takes precedence over mismatches. |
-| `NOT_EVALUATED` | The scenario declared no assertions. |
+| `PASS` | All configured delivery status checks and any state assertions matched. |
+| `FAIL` | A delivery status mismatched after completed execution, or every assertion resolved and at least one state value mismatched. |
+| `INCONCLUSIVE` | A configured check could not be completed. Causes include incomplete delivery, unmet concurrency conditions, unavailable or invalid evidence, missing paths, and interrupted or timed-out verification. |
+| `NOT_EVALUATED` | No delivery status checks or state assertions were configured. |
 
-The verdict is scoped to the declared assertions. HTTP status alone cannot establish a business outcome. See the [exit code table](../README.md#exit-codes).
+Handled cancellation takes precedence and exits 130. Delivery failure or incompleteness exits 1, even when a delivery already returned an unexpected status. After completed delivery, an explicit status mismatch takes precedence over the state verdict and exits 3, unless verification was canceled. Within state verification, missing evidence takes precedence over state value mismatches. The report retains the individual observations. HTTP status alone cannot establish a business outcome.
+
+See the [report and replay contract](reporting.md) and [exit code table](../README.md#exit-codes).
 
 ## Demo backend
 
 `faultline demo` binds to IPv4 loopback. `POST /order-events` accepts a synthetic JSON event with a string `event_id`. Buggy mode creates an order on every valid delivery. Fixed mode stores up to 10,000 distinct IDs and returns 200 for repeats or 201 for new orders. Once capacity is reached it returns 503 for unseen IDs. `GET /state` returns the order and accepted delivery counts. State resets on restart. Ctrl+C closes the listener and allows up to two seconds for active requests to finish.
 
-The separate `race-buggy` mode splits the duplicate check and insert into two locked sections. `race-fixed` makes the operation atomic. Both deduplicate sequential deliveries. For a controlled concurrent pair, send `X-Faultline-Demo-Barrier: 2` on both requests for the same event ID. The rendezvous lets both buggy checks complete before either inserts. It holds at most one waiting arrival and releases it on a matching arrival, cancellation, or the one-second timeout. Omit the header for sequential delivery.
+The separate `race-buggy` mode splits the duplicate check and insert into two locked sections. `race-fixed` makes the operation atomic. Both deduplicate sequential deliveries. For a controlled concurrent pair, send `X-Faultline-Demo-Barrier: 2` on both requests for the same event ID. The rendezvous lets both buggy checks complete before either inserts. In fixed mode it pairs arrivals before the atomic operation. The gate holds one pending request for up to one second. A second request for the same event releases the pair. An arrival for a different event, or a wait that ends in timeout or cancellation, fails the gate and returns 503 when the connection still permits a response. Omit the header for sequential delivery. This server-side demo gate is separate from the client batch barrier and measured timing.

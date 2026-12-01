@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "planner_version": 1,
+  "faultline_version": "0.1.0-dev",
+  "execution_outcome": "completed",
+  "execution_reason": "",
+  "exit_code": 0,
+  "plan": {
+    "scenario_version": 1,
+    "concurrency": 2,
+    "initial_delay_ns": 0,
+    "between_batches_ns": 0,
+    "order": "listed",
+    "delay_mode": "none",
+    "max_jitter_ns": 0,
+    "seed": null,
+    "entries": [
+      {
+        "sequence": 1,
+        "id": 1,
+        "batch": 1,
+        "delay_ns": 0
+      },
+      {
+        "sequence": 2,
+        "id": 2,
+        "batch": 1,
+        "delay_ns": 0
+      }
+    ]
+  },
+  "deliveries": [
+    {
+      "sequence": 1,
+      "attempted": true,
+      "http_status": 200,
+      "read_complete": true,
+      "status_check": "matched",
+      "error_code": "",
+      "dispatch_order": 2,
+      "completion_order": 2,
+      "dispatch_offset_ns": 340588,
+      "completion_offset_ns": 1414673,
+      "duration_ns": 1074085
+    },
+    {
+      "sequence": 2,
+      "attempted": true,
+      "http_status": 201,
+      "read_complete": true,
+      "status_check": "matched",
+      "error_code": "",
+      "dispatch_order": 1,
+      "completion_order": 1,
+      "dispatch_offset_ns": 326972,
+      "completion_offset_ns": 1412740,
+      "duration_ns": 1085768
+    }
+  ],
+  "verification": {
+    "verdict": "PASS",
+    "reason": "",
+    "http_status": 200,
+    "read_complete": true,
+    "assertions": [
+      {
+        "id": 1,
+        "outcome": "matched"
+      },
+      {
+        "id": 2,
+        "outcome": "matched"
+      }
+    ]
+  },
+  "counts": {
+    "planned": 2,
+    "attempted": 2,
+    "headers_received": 2,
+    "reads_completed": 2,
+    "status_mismatches": 0,
+    "assertions": {
+      "matched": 2,
+      "mismatch": 0,
+      "missing": 0,
+      "not_evaluated": 0
+    }
+  },
+  "peak_client_in_flight": 2,
+  "max_batch_dispatch_spread_ns": 13616
+}

@@ -1,0 +1,28 @@
+# Structured reports and replay
+
+```text
+faultline run <scenario> [--dry-run] [--format text|json] [--report FILE]
+faultline plan <scenario> [--format text|json] [--report FILE]
+faultline replay <scenario> --from REPORT [--format text|json] [--report FILE]
+```
+
+Run and replay default to text. Plan defaults to JSON and makes zero network connections. A plan is a report with execution outcome `planned`, exit code 0, and every delivery and assertion unattempted or unevaluated. The existing text dry run retains its redacted preview. JSON dry run produces the same report as plan.
+
+JSON stdout contains one report per execution that reaches the planner or engine and produces an outcome, including handled cancellation and delivery failure. Usage, input, and output diagnostics go to stderr. The report's exit code describes the execution. An output failure makes the process return 1 and can prevent one of the requested outputs from being delivered. The CLI publishes the file before writing stdout.
+
+`--report` stages the report with mode 0600 and atomically links the complete file under a new name in its destination directory. The directory must already exist, support hard links, have no symlink components, and be protected against other users replacing directory entries. A directory writable by group or others must have the sticky bit set. Existing files, symlinks (including dangling symlinks), and nonregular entries are refused. Concurrent publication to the same name leaves the first file in place.
+
+## JSON schema v1
+
+See the [JSON Schema](report-schema-v1.json) and [example report](report-example.json). All named fields are required. Report, planner, and Faultline versions describe the format, scheduling algorithm, and CLI build version respectively.
+
+- All timings are integer nanoseconds. The seed is either a canonical decimal string holding the full unsigned 64-bit value or null.
+- Schedule entries and delivery observations share one-based sequence numbers. An entry's ID is its one-based position before shuffling. Deliveries appear in plan order. An unattempted row uses `attempted: false`, `status_check: "not_evaluated"`, empty error code, and zero observations. Status 0 means no confirmed response status.
+- Assertions use one-based IDs in scenario declaration order. Outcomes are `matched`, `mismatch`, `missing`, and `not_evaluated`. Unevaluated rows remain present when verification is skipped or interrupted.
+- The report includes counts, response status codes, timings, and fixed error codes. It omits target and request configuration, assertion paths and values, response bodies, raw errors, and content fingerprints.
+
+## Replay
+
+Supply the original YAML separately. Replay validates the scenario with the current safety policy, imports at most 2 MiB of strict JSON from a regular file, checks all three versions, and compares the regenerated plan with saved metadata. The comparison covers normalized schedule inputs (worker count, batch waits, order, seed, delay mode, and jitter bound), and each derived sequence, event ID, batch, and delay. The current YAML supplies every byte of request configuration. Replay cannot authenticate unrelated scenario content or identify changes to bodies, credentials, targets, timeouts, or assertions that leave scheduling unchanged.
+
+Reports are unauthenticated and serve as schedule checks. Client timing, network order, and resulting service state may vary between runs even when the schedule is identical.
