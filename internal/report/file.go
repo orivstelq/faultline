@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -23,6 +24,9 @@ type Output struct {
 }
 
 func Prepare(path string) (*Output, error) {
+	if runtime.GOOS == "windows" {
+		return nil, errors.New("secure report-file publication is unsupported on Windows; use JSON stdout")
+	}
 	leaf := filepath.Base(path)
 	if path == "" || leaf == "." || leaf == ".." || strings.HasSuffix(path, string(filepath.Separator)) {
 		return nil, errDestination

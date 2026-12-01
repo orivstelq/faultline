@@ -5,12 +5,12 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/orivstelq/faultline/internal/buildinfo"
 	"github.com/orivstelq/faultline/internal/execute"
 	"github.com/orivstelq/faultline/internal/scenario"
 )
 
 const SchemaVersion = 1
-const FaultlineVersion = "0.1.0-dev"
 
 type Report struct {
 	SchemaVersion          int             `json:"schema_version"`
@@ -125,7 +125,7 @@ func PlanMetadata(s scenario.Scenario, p execute.Plan) Plan {
 func New(s scenario.Scenario, result execute.Result) Report {
 	v := result.Verification
 	r := Report{
-		SchemaVersion: SchemaVersion, PlannerVersion: execute.PlannerVersion, FaultlineVersion: FaultlineVersion,
+		SchemaVersion: SchemaVersion, PlannerVersion: execute.PlannerVersion, FaultlineVersion: buildinfo.Version(),
 		Outcome: result.Outcome, Reason: result.Reason, ExitCode: result.ExitCode(),
 		Plan:       PlanMetadata(s, result.Plan),
 		Deliveries: make([]Delivery, len(result.Plan.Entries)),

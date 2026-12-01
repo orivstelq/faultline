@@ -3,7 +3,6 @@
 package localfile
 
 import (
-	"errors"
 	"os"
 	"syscall"
 )
@@ -12,7 +11,7 @@ import (
 func Open(path string) (*os.File, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, errors.New("could not open input file")
+		return nil, errOpen
 	}
 	if !info.Mode().IsRegular() {
 		return nil, ErrNonregular
@@ -20,7 +19,7 @@ func Open(path string) (*os.File, error) {
 
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return nil, errors.New("could not open input file")
+		return nil, errOpen
 	}
 	opened, err := file.Stat()
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -69,7 +70,16 @@ func TestPlanAndReplay(t *testing.T) {
 		return strings.Replace(s, "  concurrency: 1", "  concurrency: 2\n  schedule: {seed: 18446744073709551615, max_jitter: 5ns}", 1)
 	})
 	output := reportDestination(t, path, "plan.json")
-	data, planned := jsonCommand(t, context.Background(), 0, "plan", path, "--report", output)
+	args := []string{"plan", path}
+	if runtime.GOOS != "windows" {
+		args = append(args, "--report", output)
+	}
+	data, planned := jsonCommand(t, context.Background(), 0, args...)
+	if runtime.GOOS == "windows" {
+		if err := os.WriteFile(output, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if requests.Load() != 0 || planned.Outcome != "planned" || planned.Counts.Attempted != 0 ||
 		planned.Plan.Seed == nil || *planned.Plan.Seed != "18446744073709551615" ||
 		!bytes.Contains(data, []byte(`"delay_ns":`)) || planned.Verification.Assertions[0].Outcome != "not_evaluated" {
@@ -140,10 +150,19 @@ func TestJSONPartialAndCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	output := reportDestination(t, path, "cancel.json")
-	data, canceled := jsonCommand(t, ctx, 130, "run", path, "--format", "json", "--report", output)
-	saved, err := os.ReadFile(output)
-	if err != nil || !bytes.Equal(saved, data) || canceled.Outcome != "canceled" || canceled.Counts.Attempted != 0 {
-		t.Fatalf("bad canceled result: %+v, file error: %v", canceled, err)
+	args := []string{"run", path, "--format", "json"}
+	if runtime.GOOS != "windows" {
+		args = append(args, "--report", output)
+	}
+	data, canceled := jsonCommand(t, ctx, 130, args...)
+	if canceled.Outcome != "canceled" || canceled.Counts.Attempted != 0 {
+		t.Fatalf("bad canceled result: %+v", canceled)
+	}
+	if runtime.GOOS != "windows" {
+		saved, err := os.ReadFile(output)
+		if err != nil || !bytes.Equal(saved, data) {
+			t.Fatalf("could not read saved canceled result: %v", err)
+		}
 	}
 }
 
@@ -155,6 +174,16 @@ func TestJSONOutputFailureStillPublishesFile(t *testing.T) {
 	path := scenarioFile(t, "http://127.0.0.1:1", false)
 	output := reportDestination(t, path, "saved.json")
 	var stderr bytes.Buffer
+	if runtime.GOOS == "windows" {
+		code := Run([]string{"plan", path, "--report", output}, io.Discard, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "unsupported on Windows") {
+			t.Fatalf("unsafe publication was not refused: %d, %s", code, &stderr)
+		}
+		if _, err := os.Lstat(output); !os.IsNotExist(err) {
+			t.Fatal("publication created a file")
+		}
+		return
+	}
 	if code := Run([]string{"plan", path, "--report", output}, shortWriter{}, &stderr); code != 1 ||
 		!strings.Contains(stderr.String(), "could not write output") {
 		t.Fatalf("exit %d, stderr %q", code, &stderr)

@@ -2,20 +2,20 @@
 
 Faultline is a local-first Go CLI for scheduling bounded HTTP deliveries against literal loopback targets and verifying business state with typed assertions.
 
-## Build and run
+## Install or build
 
-Build with Go 1.25 or later on a Unix platform such as macOS or Linux. Safe Windows scenario loading is a release blocker.
+Use a matching archive after it has been published. Verify its SHA-256 checksum, extract it, and run the executable from the extracted directory. No release asset is required to build from source. See [release verification](docs/release.md) for commands and platform caveats.
+
+Build from the repository root with Go 1.25 or later. CI uses a pinned, supported Go release.
 
 ```sh
 go build -o ./faultline ./cmd/faultline
-./faultline --help
 ./faultline version
-./faultline run examples/duplicate-fixed.yaml --dry-run
+./faultline help
+./faultline plan examples/seeded-delays.yaml
 ```
 
-Run without `--dry-run` to send requests. The summary separates attempts, response headers received, and fully read responses. HTTP completion describes delivery. The verification verdict describes what the retrieved state shows about the declared assertions.
-
-Delivery plans support up to 32 workers, explicit per-delivery delays, and seeded jitter or shuffling. Reports show planned slots separately from measured client dispatch and completion. A seed reproduces the plan. Observed timing and network order can vary.
+On Windows, use `go build -o faultline.exe ./cmd/faultline` and invoke `.\faultline.exe`. The plan command computes the schedule without connecting to the target.
 
 ## Try duplicate delivery
 
@@ -51,7 +51,15 @@ Run each example with `./faultline run <scenario>`. The concurrent duplicate exa
 
 ## JSON reports and replay
 
-Use `run <scenario> --format json --report FILE` to write a structured report to stdout and a new file. Use `plan <scenario>` to compute the schedule without opening network connections. Use `replay <scenario> --from FILE` to check the plan against a saved report and run the supplied scenario. See [Structured reports and replay](docs/reporting.md) for the full command syntax and JSON contract.
+On Unix, use `run <scenario> --format json --report FILE` to write JSON to stdout and atomically publish a new report file. On Windows, capture `--format json` stdout in UTF-8. Replay validates the saved schedule and runs the separately supplied scenario. Use a fresh demo when you want to reset server state.
+
+```sh
+./faultline run examples/seeded-delays.yaml --format json > run.json
+./faultline replay examples/seeded-delays.yaml --from run.json
+./faultline ui --report run.json
+```
+
+The replayed schedule is reproducible. Server behavior, network arrival order, and observed timing can vary. [Report contract](docs/reporting.md)
 
 ## Inspect a report locally
 
@@ -74,5 +82,13 @@ The inspector shows execution and verification separately, with an interactive t
 | `130` | Delivery or verification canceled, including by Ctrl+C. |
 
 Summaries go to stdout. Usage, setup, and validation diagnostics go to stderr. Loopback services can still modify external systems. Use an isolated service when testing requests that change state. See [architecture](docs/architecture.md) for limits and delivery semantics.
+
+## Platforms and CI
+
+Release candidates target Linux and macOS on amd64 and arm64, and Windows on amd64. Native verification is required before advertising support for a target. Windows loading is restricted to regular files on local drive volumes and refuses reparse points. Windows report publication with `--report` is disabled pending an ACL-safe implementation. Other targets are outside the release matrix.
+
+Pull requests and changes to main run formatting, module verification, vet, native tests, supported race tests, builds, smoke tests, and vulnerability scanning. Standard hosted runners use the private repository's Actions allowance. Availability and usage depend on the account and runner. See [contributing](CONTRIBUTING.md) and [release verification](docs/release.md).
+
+Reports are unauthenticated data. Local services can call external systems or change real state. Keep the inspector on loopback and run scenarios against isolated services you control. [Security policy](SECURITY.md)
 
 Licensed under [Apache 2.0](LICENSE).

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/orivstelq/faultline/internal/buildinfo"
 )
 
 func scenarioFile(t *testing.T, target string, withAssertions bool) string {
@@ -64,8 +66,8 @@ func TestCLI(t *testing.T) {
 		{"help flag", []string{"--help"}, 0, "Usage:", ""},
 		{"run help", []string{"run", "--help"}, 0, "Deliver a versioned YAML scenario", ""},
 		{"help for run", []string{"help", "run"}, 0, "Deliver a versioned YAML scenario", ""},
-		{"version command", []string{"version"}, 0, "faultline 0.1.0-dev\n", ""},
-		{"version flag", []string{"--version"}, 0, "faultline 0.1.0-dev\n", ""},
+		{"version command", []string{"version"}, 0, "faultline " + buildinfo.Version() + "\n", ""},
+		{"version flag", []string{"--version"}, 0, "faultline " + buildinfo.Version() + "\n", ""},
 		{"unknown command", []string{"private-argument"}, 2, "", "invalid command"},
 		{"extra version argument", []string{"version", "private-argument"}, 2, "", "invalid command"},
 		{"missing scenario", []string{"run", "--dry-run"}, 2, "", "Usage:"},

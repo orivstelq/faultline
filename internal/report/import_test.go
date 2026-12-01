@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/orivstelq/faultline/internal/buildinfo"
 	"github.com/orivstelq/faultline/internal/execute"
 	"github.com/orivstelq/faultline/internal/scenario"
 )
@@ -34,7 +35,7 @@ execution:
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	otherBuild := strings.Replace(string(data), FaultlineVersion, "9.8.7", 1)
+	otherBuild := strings.Replace(string(data), buildinfo.Version(), "9.8.7", 1)
 	if _, err := decode(ctx, []byte(otherBuild)); err != nil {
 		t.Fatalf("compatible versions with a different CLI build: %v", err)
 	}
@@ -44,7 +45,7 @@ execution:
 	for _, changes := range [][2]string{
 		{`"schema_version":1`, `"schema_version":2`},
 		{`"planner_version":1`, `"planner_version":2`},
-		{`"faultline_version":"0.1.0-dev"`, `"faultline_version":""`},
+		{`"faultline_version":"` + buildinfo.Version() + `"`, `"faultline_version":""`},
 		{`"schema_version":1`, `"schema_version":1,"\u0073chema_version":1`},
 		{`"exit_code":0,`, ""},
 		{`"exit_code":0`, `"Exit_code":0`},

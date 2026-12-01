@@ -12,7 +12,7 @@ func Load(path string) (Scenario, error) {
 	if err != nil {
 		switch {
 		case errors.Is(err, localfile.ErrUnsupported):
-			return Scenario{}, errors.New("nonblocking scenario file loading requires a Unix platform")
+			return Scenario{}, localfile.ErrUnsupported
 		case errors.Is(err, localfile.ErrNonregular):
 			return Scenario{}, errors.New("scenario must be a regular file")
 		default:

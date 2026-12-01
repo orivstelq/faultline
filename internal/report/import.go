@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,7 +111,7 @@ func (r Report) valid() bool {
 	n := len(r.Plan.Entries)
 	if strings.TrimSpace(r.FaultlineVersion) == "" || !r.Plan.valid() || len(r.Deliveries) != n || v.Assertions == nil || len(v.Assertions) > scenarioAssertionBound ||
 		r.PeakInFlight < 0 || r.PeakInFlight > r.Plan.Concurrency || r.MaxBatchDispatchSpread < 0 ||
-		!validStatus(v.Status) || !validVerificationReason(v.Reason) {
+		!validStatus(v.Status) || !validVerificationReason(v.Reason) || (v.ReadComplete && execute.BlockedResponseStatus(v.Status) != "") {
 		return false
 	}
 	switch r.Outcome {
@@ -239,7 +240,7 @@ func (r Report) validVerification(counts Counts) bool {
 const scenarioAssertionBound = 16384
 
 func (r Report) validDeliveries(attempts int) bool {
-	dispatches, completions := make([]bool, attempts+1), make([]bool, attempts+1)
+	dispatches, completions := make([]*Delivery, attempts+1), make([]*Delivery, attempts+1)
 	statusChecks := make(map[int]string)
 	hasChecks, hasUnchecked := false, false
 	hasFailure := false
@@ -253,12 +254,15 @@ func (r Report) validDeliveries(attempts int) bool {
 			}
 			continue
 		}
-		if d.DispatchOrder < 1 || d.DispatchOrder > attempts || dispatches[d.DispatchOrder] ||
-			d.CompletionOrder < 1 || d.CompletionOrder > attempts || completions[d.CompletionOrder] ||
+		if d.DispatchOrder < 1 || d.DispatchOrder > attempts || dispatches[d.DispatchOrder] != nil ||
+			d.CompletionOrder < 1 || d.CompletionOrder > attempts || completions[d.CompletionOrder] != nil ||
 			d.DispatchOffset < 0 || d.CompletionOffset < d.DispatchOffset || d.Duration != d.CompletionOffset-d.DispatchOffset {
 			return false
 		}
 		if d.ReadComplete {
+			if execute.BlockedResponseStatus(d.Status) != "" {
+				return false
+			}
 			switch d.Error {
 			case "":
 			case "canceled", "request_timeout", "overall_timeout":
@@ -277,7 +281,7 @@ func (r Report) validDeliveries(attempts int) bool {
 		case notEvaluated:
 			hasUnchecked = hasUnchecked || confirmed
 		case "matched", "mismatch":
-			if !confirmed || (d.StatusCheck == "matched" && (d.Status < 200 || d.Status > 599)) {
+			if !confirmed || (d.StatusCheck == "matched" && (d.Status < 200 || d.Status > 599 || execute.BlockedResponseStatus(d.Status) != "")) {
 				return false
 			}
 			if previous, exists := statusChecks[d.Status]; exists && previous != d.StatusCheck {
@@ -288,18 +292,69 @@ func (r Report) validDeliveries(attempts int) bool {
 		default:
 			return false
 		}
-		dispatches[d.DispatchOrder], completions[d.CompletionOrder] = true, true
+		dispatches[d.DispatchOrder], completions[d.CompletionOrder] = &r.Deliveries[i], &r.Deliveries[i]
 	}
 	if (hasChecks && hasUnchecked) || (r.Outcome == execute.Failed && !hasFailure) {
 		return false
 	}
-	if attempts <= 1 || r.Plan.Concurrency == 1 {
-		if r.MaxBatchDispatchSpread != 0 {
+	return r.validTiming(dispatches[1:], completions[1:])
+}
+
+func (r Report) validTiming(dispatches, completions []*Delivery) bool {
+	if len(dispatches) == 0 {
+		return r.MaxBatchDispatchSpread == 0 && r.PeakInFlight == 0
+	}
+	type boundaries struct{ starts, ends int }
+	events := make(map[time.Duration]boundaries, len(dispatches)*2)
+	var spread, first, lastDispatch, lastCompletion, batchEnd time.Duration
+	batch, count := 1, 0
+	for i, d := range dispatches {
+		c := completions[i]
+		if d.DispatchOffset < lastDispatch || c.CompletionOffset < lastCompletion {
 			return false
 		}
+		lastDispatch, lastCompletion = d.DispatchOffset, c.CompletionOffset
+		next := r.Plan.Entries[d.Sequence-1].Batch
+		if next != batch {
+			if next != batch+1 || count != r.Plan.Concurrency || d.DispatchOffset < batchEnd {
+				return false
+			}
+			batch, count = next, 0
+		}
+		if count == 0 {
+			first = d.DispatchOffset
+		}
+		count++
+		spread = max(spread, d.DispatchOffset-first)
+		batchEnd = max(batchEnd, d.CompletionOffset)
+		start, end := events[d.DispatchOffset], events[d.CompletionOffset]
+		start.starts++
+		events[d.DispatchOffset] = start
+		if d.DispatchOffset == d.CompletionOffset {
+			end = start
+		}
+		end.ends++
+		events[d.CompletionOffset] = end
 	}
-	return (attempts == 0 && r.PeakInFlight == 0) ||
-		(attempts > 0 && r.PeakInFlight > 0 && r.PeakInFlight <= attempts)
+	if spread != r.MaxBatchDispatchSpread {
+		return false
+	}
+
+	times := make([]time.Duration, 0, len(events))
+	for offset := range events {
+		times = append(times, offset)
+	}
+	slices.Sort(times)
+	// Equal timestamps do not encode the interleaving of dispatch and
+	// completion. Validate peak against the possible range at those ties.
+	active, minimum, maximum := 0, 1, 0
+	for _, offset := range times {
+		event := events[offset]
+		maximum = max(maximum, active+event.starts)
+		active += event.starts - event.ends
+		minimum = max(minimum, active)
+	}
+	return r.PeakInFlight >= minimum && r.PeakInFlight <= maximum
 }
 
 func validStatus(status int) bool { return status >= 0 && status <= 999 }

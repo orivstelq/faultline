@@ -164,3 +164,22 @@ func TestVerificationDeadlinesAndCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestUnrecognizedHTTPStatusCannotPassVerification(t *testing.T) {
+	var verificationCalled atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			verificationCalled.Store(true)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		w.WriteHeader(999)
+	}))
+	defer server.Close()
+	s := verificationScenario(t, server.URL, "  - {path: /ok, equals: true}\n")
+	result := run(t, context.Background(), s)
+	requireResult(t, result, Failed, "transport_error", 1, 999)
+	if result.Verification.Verdict != Inconclusive || verificationCalled.Load() {
+		t.Fatal("invalid delivery status reached state verification")
+	}
+}

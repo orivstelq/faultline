@@ -74,6 +74,7 @@
         <p id="timeline-empty" class="section-empty" hidden></p>
         <div class="timeline-footer">
           <span id="interval" class="mono">Select an interval for exact timing.</span>
+          <span id="short-intervals" hidden>Dots mark intervals too short to draw at this scale.</span>
           <span>Client overlap does not measure server overlap.</span>
         </div>
       </section>
@@ -86,7 +87,8 @@
           <button id="tab-raw" role="tab" type="button" aria-selected="false" aria-controls="raw" tabindex="-1">Raw JSON</button>
         </div>
         <div id="deliveries" role="tabpanel" aria-labelledby="tab-deliveries" tabindex="0">
-          <div class="table-scroll" role="region" aria-label="Delivery observations" tabindex="0">
+          <p class="scroll-hint" id="delivery-scroll-hint" hidden>↔ Scroll for more delivery columns</p>
+          <div class="table-scroll" role="region" aria-label="Delivery observations" data-scroll-hint="delivery-scroll-hint" aria-describedby="delivery-scroll-hint" tabindex="0">
             <table>
               <thead><tr><th scope="col">Sequence</th><th scope="col">Dispatch</th><th scope="col">Completion</th><th scope="col">HTTP</th><th scope="col">Duration</th><th scope="col">Read</th><th scope="col">Status check</th><th scope="col">Error code</th></tr></thead>
               <tbody id="delivery-rows"></tbody>
@@ -99,10 +101,18 @@
           <div id="assertion-table" class="table-scroll" role="region" aria-label="State assertions" tabindex="0">
             <table><thead><tr><th scope="col">Assertion ID</th><th scope="col">Outcome</th></tr></thead><tbody id="assertion-rows"></tbody></table>
           </div>
+          <div class="assertion-pages" id="assertion-pages" hidden>
+            <span id="assertion-range" role="status" aria-live="polite"></span>
+            <button type="button" class="button secondary" id="assertion-first">First</button>
+            <button type="button" class="button secondary" id="assertion-prev">Previous</button>
+            <button type="button" class="button secondary" id="assertion-next">Next</button>
+            <button type="button" class="button secondary" id="assertion-last">Last</button>
+          </div>
         </div>
         <div id="plan" role="tabpanel" aria-labelledby="tab-plan" tabindex="0" hidden>
           <dl class="plan-meta" id="plan-meta"></dl>
-          <div class="table-scroll" role="region" aria-label="Planned delivery sequence" tabindex="0">
+          <p class="scroll-hint" id="plan-scroll-hint" hidden>↔ Scroll for more plan columns</p>
+          <div class="table-scroll" role="region" aria-label="Planned delivery sequence" data-scroll-hint="plan-scroll-hint" aria-describedby="plan-scroll-hint" tabindex="0">
             <table><thead><tr><th scope="col">Sequence</th><th scope="col">Original delivery ID</th><th scope="col">Batch</th><th scope="col">Delay after batch release</th></tr></thead><tbody id="plan-rows"></tbody></table>
           </div>
         </div>
