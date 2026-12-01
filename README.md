@@ -4,9 +4,20 @@ Faultline is a local-first Go CLI for scheduling bounded HTTP deliveries against
 
 ## Install or build
 
-Use a matching archive after it has been published. Verify its SHA-256 checksum, extract it, and run the executable from the extracted directory. No release asset is required to build from source. See [release verification](docs/release.md) for commands and platform caveats.
+On macOS, the recommended v0.1.0 installation method is a local build via Go 1.25 or later. The versioned command becomes available after the repository and the `v0.1.0` tag are public.
 
-Build from the repository root with Go 1.25 or later. CI uses a pinned, supported Go release.
+```sh
+go install github.com/orivstelq/faultline/cmd/faultline@v0.1.0
+faultline version
+```
+
+Go installs the command in `GOBIN`, or in the `bin` directory of the first `GOPATH` entry when `GOBIN` is unset. Put that directory on your PATH. macOS binary archives remain internal until Developer ID signing and notarization are available.
+
+After publication, Linux and Windows users can verify and extract a matching release archive, then follow the included `QUICKSTART.md`. Windows binaries are unsigned and may be blocked by application controls. See [release verification](docs/release.md).
+
+## Repository checkout
+
+The examples in the rest of this README assume a repository checkout. A Go installation provides only the executable. Build from the repository root with Go 1.25 or later. CI pins its Go version.
 
 ```sh
 go build -o ./faultline ./cmd/faultline
@@ -51,15 +62,19 @@ Run each example with `./faultline run <scenario>`. The concurrent duplicate exa
 
 ## JSON reports and replay
 
-On Unix, use `run <scenario> --format json --report FILE` to write JSON to stdout and atomically publish a new report file. On Windows, capture `--format json` stdout in UTF-8. Replay validates the saved schedule and runs the separately supplied scenario. Use a fresh demo when you want to reset server state.
+On Unix, `--report` atomically publishes a new report and refuses to overwrite an existing file. Choose a private existing directory with a physical path and trusted parents. On macOS, `/tmp` is a symlink to `/private/tmp`; `--report` rejects path components containing symlinks. Resolve the temporary directory with `pwd -P` as shown below.
+
+Start a fresh `race-fixed` demo on port 8083 before the initial run and restart it before replay to reset state.
 
 ```sh
-./faultline run examples/seeded-delays.yaml --format json > run.json
-./faultline replay examples/seeded-delays.yaml --from run.json
-./faultline ui --report run.json
+report_dir=$(mktemp -d "${TMPDIR:-/tmp}/faultline-reports.XXXXXXXX")
+report_dir=$(cd "$report_dir" && pwd -P)
+./faultline run examples/seeded-delays.yaml --format json --report "$report_dir/run.json"
+./faultline replay examples/seeded-delays.yaml --from "$report_dir/run.json"
+./faultline ui --report "$report_dir/run.json"
 ```
 
-The replayed schedule is reproducible. Server behavior, network arrival order, and observed timing can vary. [Report contract](docs/reporting.md)
+On Windows, atomic `--report` publication is unavailable. Capture `--format json` stdout as UTF-8 without a byte order mark to a fresh file in a private directory. Shell redirection has its own overwrite behavior. The replayed schedule is reproducible. Server behavior, network arrival order, and observed timing can vary. [Report contract](docs/reporting.md)
 
 ## Inspect a report locally
 

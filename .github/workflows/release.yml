@@ -13,7 +13,7 @@ env:
 
 jobs:
   package:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -25,6 +25,10 @@ jobs:
           go-version-file: .github/go-version
       - run: go mod verify
       - run: python scripts/release.py candidate
+      - name: Require private visibility before upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = private
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: faultline-release-candidate
