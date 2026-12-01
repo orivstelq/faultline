@@ -22,8 +22,11 @@ execution:
     request_timeout: 2s
     overall_timeout: 10s
     max_response_bytes: 65536
+verification:
+  path: /state
+  headers: {X-Check: sample}
 state_assertions:
-  - key: order.status
+  - path: /order/status
     equals: pending
 `
 
@@ -42,8 +45,8 @@ func TestValidScenarios(t *testing.T) {
 				s.Execution.Limits.RequestTimeout.String() != "2s" ||
 				s.Execution.Limits.OverallTimeout.String() != "10s" ||
 				s.Execution.Limits.MaxResponseBytes != 65536 || len(s.StateAssertions) != 1 ||
-				s.StateAssertions[0].Key != "order.status" || s.StateAssertions[0].Equals == nil ||
-				*s.StateAssertions[0].Equals != "pending" {
+				s.Verification == nil || s.Verification.Path != "/state" || s.Verification.Headers["X-Check"] != "sample" ||
+				s.StateAssertions[0].Path != "/order/status" || s.StateAssertions[0].Equals != "pending" {
 				t.Fatal("decoded fields do not match the fixture")
 			}
 		}},
@@ -65,11 +68,12 @@ target: http://127.255.255.255:65535
 request: {method: PATCH, path: "/space%20here?x=%3B", headers: {X-Empty: ""}, body: ""}
 execution:
   request_count: 1000
-  concurrency: 32
+  concurrency: 1
   initial_delay: 30s
   between_requests: 30s
   limits: {request_timeout: 30s, overall_timeout: 5m, max_response_bytes: 1048576}
-state_assertions: [{key: order.status, equals: ""}]
+verification: {path: /state}
+state_assertions: [{path: /order/status, equals: ""}]
 `, func(t *testing.T, s Scenario) {
 			if s.Request.Body == nil || *s.Request.Body != "" {
 				t.Fatal("explicitly empty body was lost")
@@ -140,9 +144,9 @@ func TestRejectInvalidScenarios(t *testing.T) {
 		{"excessive overall timeout", "overall_timeout: 10s", "overall_timeout: 301s", "overall_timeout"},
 		{"missing response limit", "    max_response_bytes: 65536\n", "", "max_response_bytes"},
 		{"excessive response limit", "max_response_bytes: 65536", "max_response_bytes: 1048577", "max_response_bytes"},
-		{"empty assertion", "equals: pending", "equals: null", "expected a string or decimal integer"},
-		{"missing assertion expected value", "    equals: pending\n", "", "requires a nonblank key"},
-		{"blank assertion key", "key: order.status", "key: ' '", "requires a nonblank key"},
+		{"implicit null", "equals: pending", "equals:", "explicit null"},
+		{"missing assertion expected value", "    equals: pending\n", "", "requires path and equals"},
+		{"invalid assertion path", "path: /order/status", "path: ' '", "invalid JSON Pointer"},
 		{"deep nesting", "equals: pending", "equals: " + strings.Repeat("[", 17) + "value" + strings.Repeat("]", 17), "nesting"},
 	}
 	for _, tt := range tests {

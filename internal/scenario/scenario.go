@@ -19,14 +19,15 @@ type Scenario struct {
 	Target          yamlText         `yaml:"target"`
 	Request         Request          `yaml:"request"`
 	Execution       Execution        `yaml:"execution"`
+	Verification    *Verification    `yaml:"verification"`
 	StateAssertions []StateAssertion `yaml:"state_assertions"`
 }
 
 type Request struct {
-	Method  yamlText            `yaml:"method"`
-	Path    yamlText            `yaml:"path"`
-	Headers map[string]yamlText `yaml:"headers"`
-	Body    *yamlText           `yaml:"body"`
+	Method  yamlText  `yaml:"method"`
+	Path    yamlText  `yaml:"path"`
+	Headers Headers   `yaml:"headers"`
+	Body    *yamlText `yaml:"body"`
 }
 
 type Execution struct {
@@ -43,10 +44,12 @@ type Limits struct {
 	MaxResponseBytes decimal  `yaml:"max_response_bytes"`
 }
 
-type StateAssertion struct {
-	Key    yamlText  `yaml:"key"`
-	Equals *yamlText `yaml:"equals"`
+type Verification struct {
+	Path    yamlText `yaml:"path"`
+	Headers Headers  `yaml:"headers"`
 }
+
+type Headers map[string]yamlText
 
 type yamlText string
 type decimal int
@@ -116,7 +119,7 @@ func Parse(r io.Reader) (Scenario, error) {
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return s, errors.New("scenario must be a YAML mapping")
 	}
-	if err := checkNode(doc.Content[0], 0); err != nil {
+	if err := checkNode(doc.Content[0], 0, ordinaryField); err != nil {
 		return s, err
 	}
 
@@ -135,7 +138,16 @@ func Parse(r io.Reader) (Scenario, error) {
 	return s, nil
 }
 
-func checkNode(n *yaml.Node, depth int) error {
+type yamlLocation int
+
+const (
+	ordinaryField yamlLocation = iota
+	assertionList
+	assertionMapping
+	assertionEquals
+)
+
+func checkNode(n *yaml.Node, depth int, location yamlLocation) error {
 	if depth > 16 {
 		return fieldError{n.Line, "YAML nesting exceeds 16 levels"}
 	}
@@ -163,14 +175,24 @@ func checkNode(n *yaml.Node, depth int) error {
 			return fieldError{n.Line, "expected a plain YAML sequence"}
 		}
 	case yaml.ScalarNode:
-		if n.Tag != "!!str" && n.Tag != "!!int" {
+		if location != assertionEquals && n.Tag != "!!str" && n.Tag != "!!int" {
 			return fieldError{n.Line, "expected a string or decimal integer"}
 		}
 	default:
 		return fieldError{n.Line, "unsupported YAML node"}
 	}
-	for _, child := range n.Content {
-		if err := checkNode(child, depth+1); err != nil {
+	for i, child := range n.Content {
+		next := ordinaryField
+		isValue := n.Kind == yaml.MappingNode && i%2 == 1
+		switch {
+		case depth == 0 && isValue && n.Content[i-1].Value == "state_assertions":
+			next = assertionList
+		case location == assertionList && n.Kind == yaml.SequenceNode:
+			next = assertionMapping
+		case location == assertionMapping && isValue && n.Content[i-1].Value == "equals":
+			next = assertionEquals
+		}
+		if err := checkNode(child, depth+1, next); err != nil {
 			return err
 		}
 	}

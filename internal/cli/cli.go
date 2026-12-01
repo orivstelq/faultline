@@ -27,13 +27,14 @@ Use faultline run --help for command details.
 const runHelp = `Usage:
   faultline run <scenario> [--dry-run]
 
-Validate a versioned YAML scenario and deliver its requests sequentially.
+Deliver a versioned YAML scenario sequentially and verify any declared state assertions.
 Use --dry-run to print a redacted preview without connecting.
 `
 
 const (
 	exitFailure  = 1
 	exitUsage    = 2
+	exitMismatch = 3
 	exitCanceled = 130
 )
 
@@ -109,11 +110,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if code := write(stdout, stderr, summary(result)); code != 0 {
 		return code
 	}
-	switch result.Outcome {
-	case execute.Completed:
-		return 0
-	case execute.Canceled:
+	switch {
+	case result.Outcome == execute.Canceled || result.Verification.Reason == "canceled":
 		return exitCanceled
+	case result.Outcome != execute.Completed:
+		return exitFailure
+	}
+	switch result.Verification.Verdict {
+	case execute.Pass, execute.NotEvaluated:
+		return 0
+	case execute.Fail:
+		return exitMismatch
 	default:
 		return exitFailure
 	}
@@ -126,14 +133,17 @@ func summary(result execute.Result) string {
 		fmt.Fprintf(&out, " (%s)", result.Reason)
 	}
 	fmt.Fprintln(&out)
-	responses := 0
+	headers, reads := 0, 0
 	for _, delivery := range result.Deliveries {
 		if delivery.Status != 0 {
-			responses++
+			headers++
+		}
+		if delivery.ReadComplete {
+			reads++
 		}
 	}
-	fmt.Fprintf(&out, "Planned: %d | Attempted: %d | Confirmed responses: %d\n",
-		result.Planned, len(result.Deliveries), responses)
+	fmt.Fprintf(&out, "Planned: %d | Attempted: %d | Response headers received: %d | Completed response reads: %d\n",
+		result.Planned, len(result.Deliveries), headers, reads)
 	for _, delivery := range result.Deliveries {
 		fmt.Fprintf(&out, "#%d elapsed=%s duration=%s", delivery.Sequence, delivery.Elapsed, delivery.Duration)
 		if delivery.Status == 0 {
@@ -141,10 +151,24 @@ func summary(result execute.Result) string {
 		} else {
 			fmt.Fprintf(&out, " status=%d", delivery.Status)
 		}
+		fmt.Fprintf(&out, " read_complete=%t", delivery.ReadComplete)
 		if delivery.Error != "" {
 			fmt.Fprintf(&out, " error=%s", delivery.Error)
 		}
 		fmt.Fprintln(&out)
+	}
+	verification := result.Verification
+	fmt.Fprintf(&out, "Verification: %s", verification.Verdict)
+	if verification.Reason != "" {
+		fmt.Fprintf(&out, " (%s)", verification.Reason)
+	}
+	fmt.Fprintln(&out)
+	if verification.Status != 0 {
+		fmt.Fprintf(&out, "Verification response: status=%d read_complete=%t\n", verification.Status, verification.ReadComplete)
+	}
+	if verification.Matched+verification.Mismatched+verification.Missing > 0 {
+		fmt.Fprintf(&out, "Assertions matched: %d | Mismatched: %d | Missing: %d\n",
+			verification.Matched, verification.Mismatched, verification.Missing)
 	}
 	return out.String()
 }
@@ -166,6 +190,10 @@ func preview(s scenario.Scenario) string {
 	if s.Request.Body != nil {
 		body = "[redacted]"
 	}
+	verification := "none"
+	if s.Verification != nil {
+		verification = "GET (path, query, and headers redacted)"
+	}
 	e := s.Execution
 	return fmt.Sprintf(`Dry run (no requests sent)
 Scenario version: %d
@@ -182,8 +210,9 @@ Between requests: %s
 Request timeout: %s
 Overall timeout: %s
 Max response bytes: %d
+Verification: %s
 State assertions declared: %d
 `, s.Version, s.Target, s.Request.Method, query, len(s.Request.Headers), body,
 		e.RequestCount, e.Concurrency, e.InitialDelay, e.BetweenRequests,
-		e.Limits.RequestTimeout, e.Limits.OverallTimeout, e.Limits.MaxResponseBytes, len(s.StateAssertions))
+		e.Limits.RequestTimeout, e.Limits.OverallTimeout, e.Limits.MaxResponseBytes, verification, len(s.StateAssertions))
 }

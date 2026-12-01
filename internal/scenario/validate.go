@@ -27,16 +27,39 @@ func (s Scenario) Validate() error {
 	if !originPath(string(s.Request.Path)) {
 		return errors.New("request.path must be an origin-relative path with an optional valid query")
 	}
-	if err := validateHeaders(s.Request.Headers); err != nil {
+	if err := validateHeaders("request.headers", s.Request.Headers); err != nil {
 		return err
 	}
 	if err := s.Execution.validate(); err != nil {
 		return err
 	}
-	for i, assertion := range s.StateAssertions {
-		if strings.TrimSpace(string(assertion.Key)) == "" || assertion.Equals == nil {
-			return fmt.Errorf("state_assertions entry %d requires a nonblank key and a string equals value", i+1)
+	if s.Verification == nil {
+		if len(s.StateAssertions) != 0 {
+			return errors.New("state_assertions require verification settings")
 		}
+		return nil
+	}
+	if len(s.StateAssertions) == 0 {
+		return errors.New("verification requires at least one state assertion")
+	}
+	if !originPath(string(s.Verification.Path)) {
+		return errors.New("verification.path must be an origin-relative path with an optional valid query")
+	}
+	if err := validateHeaders("verification.headers", s.Verification.Headers); err != nil {
+		return err
+	}
+	seen := make(map[string]struct{}, len(s.StateAssertions))
+	for i, assertion := range s.StateAssertions {
+		if _, ok := PointerTokens(assertion.Path); !ok {
+			return fmt.Errorf("state assertion %d has an invalid JSON Pointer", i+1)
+		}
+		if _, exists := seen[assertion.Path]; exists {
+			return fmt.Errorf("state assertion %d repeats a JSON Pointer", i+1)
+		}
+		if !validAssertionScalar(assertion.Equals) {
+			return fmt.Errorf("state assertion %d has an invalid equals value", i+1)
+		}
+		seen[assertion.Path] = struct{}{}
 	}
 	return nil
 }
@@ -75,7 +98,7 @@ func originPath(raw string) bool {
 		return false
 	}
 	u, err := url.ParseRequestURI(raw)
-	if err != nil || strings.HasPrefix(u.Path, "//") || strings.ContainsRune(u.Path, '\\') {
+	if err != nil || u.RequestURI() != raw || strings.HasPrefix(u.Path, "//") || strings.ContainsRune(u.Path, '\\') {
 		return false
 	}
 	for i := 0; i < len(u.Path); i++ {
@@ -96,34 +119,34 @@ func visibleASCII(s string) bool {
 	return true
 }
 
-func validateHeaders(headers map[string]yamlText) error {
+func validateHeaders(field string, headers Headers) error {
 	seen := make(map[string]struct{}, len(headers))
 	for name, value := range headers {
 		if name == "" {
-			return errors.New("request.headers contains an invalid HTTP header name")
+			return fmt.Errorf("%s contains an invalid HTTP header name", field)
 		}
 		for _, c := range name {
 			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
 				(c >= '0' && c <= '9') || strings.ContainsRune("!#$%&'*+-.^`_|~", c) {
 				continue
 			}
-			return errors.New("request.headers contains an invalid HTTP header name")
+			return fmt.Errorf("%s contains an invalid HTTP header name", field)
 		}
 		folded := strings.ToLower(name)
 		if _, exists := seen[folded]; exists {
-			return errors.New("request.headers contains a case-insensitive duplicate")
+			return fmt.Errorf("%s contains a case-insensitive duplicate", field)
 		}
 		seen[folded] = struct{}{}
 		switch folded {
 		case "host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade":
-			return errors.New("request.headers contains a reserved HTTP header")
+			return fmt.Errorf("%s contains a reserved HTTP header", field)
 		}
 		if strings.HasPrefix(folded, "proxy-") {
-			return errors.New("request.headers contains a reserved proxy header")
+			return fmt.Errorf("%s contains a reserved proxy header", field)
 		}
 		for i := 0; i < len(value); i++ {
 			if (value[i] < ' ' && value[i] != '\t') || value[i] == 0x7f {
-				return errors.New("request.headers contains an invalid HTTP header value")
+				return fmt.Errorf("%s contains an invalid HTTP header value", field)
 			}
 		}
 	}
@@ -134,8 +157,8 @@ func (e Execution) validate() error {
 	switch {
 	case e.RequestCount < 1 || e.RequestCount > 1000:
 		return errors.New("execution.request_count must be between 1 and 1000")
-	case e.Concurrency < 1 || e.Concurrency > 32 || e.Concurrency > e.RequestCount:
-		return errors.New("execution.concurrency must be between 1 and 32 and at most request_count")
+	case e.Concurrency != 1:
+		return errors.New("execution.concurrency must be 1")
 	case e.InitialDelay < 0 || e.InitialDelay > duration(30*time.Second):
 		return errors.New("execution.initial_delay must be between 0s and 30s")
 	case e.BetweenRequests < 0 || e.BetweenRequests > duration(30*time.Second):

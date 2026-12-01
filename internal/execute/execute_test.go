@@ -127,10 +127,10 @@ func TestRejectBeforeExecuting(t *testing.T) {
 	}{
 		{"external host on revalidation", "literal loopback", func(s *scenario.Scenario) { s.Target = "http://example.org" }},
 		{"authority in path", "origin-relative", func(s *scenario.Scenario) { s.Request.Path = "//example.org/" }},
-		{"path would be rewritten", "sent verbatim", func(s *scenario.Scenario) { s.Request.Path = `/private-{path}` }},
-		{"concurrency", "concurrency 1", func(s *scenario.Scenario) { s.Execution.Concurrency = 2 }},
-		{"assertions", "empty state_assertions", func(s *scenario.Scenario) {
-			s.StateAssertions = []scenario.StateAssertion{{Key: "private-key", Equals: s.Request.Body}}
+		{"path would be rewritten", "origin-relative", func(s *scenario.Scenario) { s.Request.Path = `/private-{path}` }},
+		{"concurrency", "concurrency must be 1", func(s *scenario.Scenario) { s.Execution.Concurrency = 2 }},
+		{"assertions", "require verification", func(s *scenario.Scenario) {
+			s.StateAssertions = []scenario.StateAssertion{{Path: "/private-key", Equals: "private-value"}}
 		}},
 	}
 	for _, tt := range tests {
@@ -264,7 +264,7 @@ func TestTransportDoesNotReplayUnconfirmedRequest(t *testing.T) {
 	s := parse(t, server.URL, "method: POST", "method: GET", "request_count: 2", "request_count: 3",
 		"  body: '{\"event_id\":\"private-event\"}'\n", "")
 	result := run(t, context.Background(), s)
-	requireResult(t, result, Failed, "transport_error", 2, 0)
+	requireResult(t, result, Failed, "connection_closed", 2, 0)
 	if hits.Load() != 2 || result.Deliveries[0].Status != http.StatusNoContent {
 		t.Fatalf("unexpected attempts %d or responses %+v", hits.Load(), result.Deliveries)
 	}

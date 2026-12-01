@@ -33,8 +33,12 @@ execution:
   limits: {request_timeout: 1s, overall_timeout: 4s, max_response_bytes: 512}
 `, target)
 	if withAssertions {
-		input += `state_assertions:
-  - key: private-assertion-key
+		input += `verification:
+  path: /private-verification-path?private-verification-query=private-verification-value
+  headers:
+    Authorization: Bearer private-verification-token
+state_assertions:
+  - path: /private-assertion-key
     equals: private-assertion-value
 `
 	}
@@ -57,8 +61,8 @@ func TestCLI(t *testing.T) {
 		{"default help", nil, 0, "Usage:", ""},
 		{"help command", []string{"help"}, 0, "Usage:", ""},
 		{"help flag", []string{"--help"}, 0, "Usage:", ""},
-		{"run help", []string{"run", "--help"}, 0, "Validate a versioned YAML scenario", ""},
-		{"help for run", []string{"help", "run"}, 0, "Validate a versioned YAML scenario", ""},
+		{"run help", []string{"run", "--help"}, 0, "Deliver a versioned YAML scenario", ""},
+		{"help for run", []string{"help", "run"}, 0, "Deliver a versioned YAML scenario", ""},
 		{"version command", []string{"version"}, 0, "faultline 0.1.0-dev\n", ""},
 		{"version flag", []string{"--version"}, 0, "faultline 0.1.0-dev\n", ""},
 		{"unknown command", []string{"private-argument"}, 2, "", "invalid command"},
@@ -67,7 +71,6 @@ func TestCLI(t *testing.T) {
 		{"unknown run flag", []string{"run", path, "--private-argument"}, 2, "", "Usage:"},
 		{"duplicate flag", []string{"run", path, "--dry-run", "--dry-run"}, 2, "", "Usage:"},
 		{"extra scenario", []string{"run", path, "private-argument", "--dry-run"}, 2, "", "Usage:"},
-		{"assertions rejected for execution", []string{"run", path}, 1, "", "empty state_assertions"},
 		{"demo help", []string{"demo", "--help"}, 0, "Serve the synthetic order backend", ""},
 		{"demo invalid mode", []string{"demo", "--mode", "private-mode"}, 2, "", "Usage:"},
 		{"demo invalid port", []string{"demo", "--port", "65536"}, 2, "", "Usage:"},
@@ -116,6 +119,7 @@ func TestDryRunRedactsWithoutConnecting(t *testing.T) {
 		"Target: " + target, "Method: POST", "Path: [redacted]", "Query: [redacted]",
 		"Headers: 3 (names and values redacted)", "Body: [redacted]", "Requests: 2",
 		"Concurrency: 1", "Request timeout: 1s", "State assertions declared: 1",
+		"Verification: GET (path, query, and headers redacted)",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("preview missing %q", want)
@@ -146,17 +150,17 @@ func TestExecutionOutput(t *testing.T) {
 		code                          int
 		handler                       http.HandlerFunc
 	}{
-		{"success", "completed", "Attempted: 2 | Confirmed responses: 2", "status=201", 0,
+		{"success", "completed", "Attempted: 2 | Response headers received: 2", "status=201", 0,
 			func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Private-Response-Header", "private-response-header-value")
 				w.WriteHeader(http.StatusCreated)
 				fmt.Fprint(w, "private-response-body")
 			}},
-		{"response body limit", "failed", "Attempted: 1 | Confirmed responses: 1", "status=200 error=response_body_limit", 1,
+		{"response body limit", "failed", "Attempted: 1 | Response headers received: 1", "status=200 read_complete=false error=response_body_limit", 1,
 			func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprint(w, "private-response-body"+strings.Repeat("x", 512))
 			}},
-		{"raw error", "failed", "Attempted: 1 | Confirmed responses: 0", "status=unconfirmed error=transport_error", 1,
+		{"raw error", "failed", "Attempted: 1 | Response headers received: 0", "status=unconfirmed read_complete=false error=transport_error", 1,
 			func(w http.ResponseWriter, _ *http.Request) {
 				conn, rw, err := w.(http.Hijacker).Hijack()
 				if err != nil {
@@ -166,7 +170,7 @@ func TestExecutionOutput(t *testing.T) {
 				fmt.Fprint(rw, "HTTP/1.1 private-status\r\n\r\n")
 				_ = rw.Flush()
 			}},
-		{"canceled", "canceled", "Attempted: 0 | Confirmed responses: 0", "(canceled)", 130,
+		{"canceled", "canceled", "Attempted: 0 | Response headers received: 0", "(canceled)", 130,
 			func(http.ResponseWriter, *http.Request) { t.Error("canceled run reached the target") }},
 	}
 	for _, tt := range tests {
@@ -183,7 +187,7 @@ func TestExecutionOutput(t *testing.T) {
 			if code != tt.code || errOut.Len() != 0 {
 				t.Fatalf("exit %d, stderr %q", code, errOut.String())
 			}
-			for _, want := range []string{"Execution: " + tt.outcome, tt.counts, tt.detail} {
+			for _, want := range []string{"Execution: " + tt.outcome, tt.counts, tt.detail, "Verification: NOT_EVALUATED"} {
 				if !strings.Contains(out.String(), want) {
 					t.Errorf("summary did not contain %q: %s", want, out.String())
 				}
@@ -191,6 +195,60 @@ func TestExecutionOutput(t *testing.T) {
 			for _, hidden := range []string{"private-", "Private-Response-Header", "Authorization", "Cookie", "verified"} {
 				if strings.Contains(out.String(), hidden) {
 					t.Errorf("summary exposed %q", hidden)
+				}
+			}
+		})
+	}
+}
+
+func TestVerificationExitCodes(t *testing.T) {
+	tests := []struct {
+		name, evidence, outcome, verdict string
+		code                             int
+		cancelGet, failDelivery          bool
+	}{
+		{"match", `{"private-assertion-key":"private-assertion-value"}`, "completed", "PASS", 0, false, false},
+		{"mismatch", `{"private-assertion-key":"private-actual-value"}`, "completed", "FAIL", 3, false, false},
+		{"missing", `{}`, "completed", "INCONCLUSIVE (missing_evidence)", 1, false, false},
+		{"invalid evidence", `{"private-invalid":`, "completed", "INCONCLUSIVE (invalid_json)", 1, false, false},
+		{"incomplete delivery", "", "failed", "INCONCLUSIVE (delivery_incomplete)", 1, false, true},
+		{"canceled verification", "", "completed", "INCONCLUSIVE (canceled)", 130, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					if tt.failDelivery {
+						fmt.Fprint(w, strings.Repeat("x", 513))
+					} else {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					return
+				}
+				if tt.failDelivery {
+					t.Error("incomplete delivery unexpectedly triggered verification")
+				}
+				w.Header().Set("Private-State-Header", "private-header")
+				if tt.cancelGet {
+					cancel()
+					return
+				}
+				fmt.Fprint(w, tt.evidence)
+			}))
+			defer server.Close()
+			var out, errOut bytes.Buffer
+			code := RunContext(ctx, []string{"run", scenarioFile(t, server.URL, true)}, &out, &errOut)
+			if code != tt.code || errOut.Len() != 0 ||
+				!strings.Contains(out.String(), "Execution: "+tt.outcome) ||
+				!strings.Contains(out.String(), "Verification: "+tt.verdict) {
+				t.Fatalf("expected exit %d and %s/%s, got %d, stdout %q, stderr %q",
+					tt.code, tt.outcome, tt.verdict, code, out.String(), errOut.String())
+			}
+			for _, hidden := range []string{"private-", "Private-State-Header", "Authorization", "Bearer", server.URL} {
+				if strings.Contains(out.String()+errOut.String(), hidden) {
+					t.Errorf("verification output exposed %q", hidden)
 				}
 			}
 		})

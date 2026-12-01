@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/orivstelq/faultline/internal/scenario"
@@ -31,18 +32,24 @@ const (
 )
 
 type Result struct {
-	Outcome    Outcome
-	Reason     string
-	Planned    int
-	Deliveries []Delivery
+	Outcome      Outcome
+	Reason       string
+	Planned      int
+	Deliveries   []Delivery
+	Verification VerificationResult
 }
 
 type Delivery struct {
 	Sequence int
 	Elapsed  time.Duration
 	Duration time.Duration
-	Status   int
-	Error    string
+	Response
+	Error string
+}
+
+type Response struct {
+	Status       int
+	ReadComplete bool
 }
 
 // Run stops on the first delivery error or cancellation. A delivery entry
@@ -51,29 +58,9 @@ func Run(parent context.Context, s scenario.Scenario) (Result, error) {
 	if err := s.Validate(); err != nil {
 		return Result{}, err
 	}
-	if s.Execution.Concurrency != 1 {
-		return Result{}, errors.New("HTTP execution only supports concurrency 1")
-	}
-	if len(s.StateAssertions) != 0 {
-		return Result{}, errors.New("HTTP execution requires an empty state_assertions list")
-	}
-	origin, err := url.Parse(string(s.Target))
-	if err != nil {
-		return Result{}, errors.New("could not construct request origin")
-	}
-	path, err := url.ParseRequestURI(string(s.Request.Path))
-	if err != nil || path.RequestURI() != string(s.Request.Path) {
-		return Result{}, errors.New("execution requires a request path that can be sent verbatim")
-	}
-	origin.Path, origin.RawPath = path.Path, path.RawPath
-	origin.RawQuery, origin.ForceQuery = path.RawQuery, path.ForceQuery
-	target := origin.String()
-
-	headers := make(http.Header, len(s.Request.Headers)+1)
-	headers.Set("User-Agent", "") // Suppress the default when the scenario omits it.
-	for name, value := range s.Request.Headers {
-		headers.Set(name, string(value))
-	}
+	origin, _ := url.Parse(string(s.Target)) // Validated above.
+	target := sameOriginURL(*origin, string(s.Request.Path))
+	headers := configuredHeaders(s.Request.Headers)
 	body := ""
 	if s.Request.Body != nil {
 		body = string(*s.Request.Body)
@@ -87,6 +74,10 @@ func Run(parent context.Context, s scenario.Scenario) (Result, error) {
 	defer transport.CloseIdleConnections()
 
 	result := Result{Planned: int(e.RequestCount), Deliveries: make([]Delivery, 0, int(e.RequestCount))}
+	result.Verification.Verdict = NotEvaluated
+	if s.Verification != nil {
+		result.Verification = VerificationResult{Verdict: Inconclusive, Reason: "delivery_incomplete"}
+	}
 	delay := time.Duration(e.InitialDelay)
 	for sequence := 1; sequence <= result.Planned; sequence++ {
 		if !wait(ctx, delay) {
@@ -96,8 +87,8 @@ func Run(parent context.Context, s scenario.Scenario) (Result, error) {
 		begin := time.Now()
 		requestCtx, requestCancel := context.WithTimeout(ctx, time.Duration(e.Limits.RequestTimeout))
 		entry := Delivery{Sequence: sequence, Elapsed: begin.Sub(start)}
-		entry.Status, entry.Error = deliver(requestCtx, transport, string(s.Request.Method), target,
-			headers, body, int64(e.Limits.MaxResponseBytes))
+		entry.Response, entry.Error = exchange(requestCtx, transport, string(s.Request.Method), target,
+			headers, body, int64(e.Limits.MaxResponseBytes), io.Discard)
 		if entry.Error == "" && requestCtx.Err() != nil {
 			entry.Error = classify(requestCtx, requestCtx.Err())
 		}
@@ -118,7 +109,26 @@ func Run(parent context.Context, s scenario.Scenario) (Result, error) {
 		delay = time.Duration(e.BetweenRequests)
 	}
 	result.Outcome = Completed
+	if s.Verification != nil {
+		result.Verification = verify(parent, ctx, transport, *origin, s)
+	}
 	return result, nil
+}
+
+func sameOriginURL(origin url.URL, rawPath string) string {
+	path, _ := url.ParseRequestURI(rawPath) // Validated before execution.
+	origin.Path, origin.RawPath = path.Path, path.RawPath
+	origin.RawQuery, origin.ForceQuery = path.RawQuery, path.ForceQuery
+	return origin.String()
+}
+
+func configuredHeaders(config scenario.Headers) http.Header {
+	headers := make(http.Header, len(config)+1)
+	headers.Set("User-Agent", "") // Suppress the default when the scenario omits it.
+	for name, value := range config {
+		headers.Set(name, string(value))
+	}
+	return headers
 }
 
 func wait(ctx context.Context, delay time.Duration) bool {
@@ -134,7 +144,7 @@ func wait(ctx context.Context, delay time.Duration) bool {
 }
 
 func stopped(parent context.Context) (Outcome, string) {
-	if parent.Err() != nil {
+	if parent.Err() == context.Canceled {
 		return Canceled, "canceled"
 	}
 	return Incomplete, "overall_timeout"
@@ -161,34 +171,36 @@ func dialLoopback(ctx context.Context, network, address string) (net.Conn, error
 	return dialer.DialContext(ctx, "tcp", destination.String())
 }
 
-func deliver(ctx context.Context, transport *http.Transport, method, target string, headers http.Header, body string, limit int64) (int, string) {
+func exchange(ctx context.Context, transport *http.Transport, method, target string, headers http.Header, body string, limit int64, sink io.Writer) (Response, string) {
 	request, err := http.NewRequestWithContext(ctx, method, target, strings.NewReader(body))
 	if err != nil {
-		return 0, "invalid_request"
+		return Response{}, "invalid_request"
 	}
 	request.Header = headers.Clone()
 	request.GetBody = nil
 	// RoundTrip sends one HTTP transaction and never follows redirects.
 	response, err := transport.RoundTrip(request)
 	if err != nil {
-		return 0, classify(ctx, err)
+		return Response{}, classify(ctx, err)
 	}
 	defer response.Body.Close()
 
+	state := Response{Status: response.StatusCode}
 	switch response.StatusCode {
 	case 300, 301, 302, 303, 305, 307, 308:
-		return response.StatusCode, "redirect_rejected"
+		return state, "redirect_rejected"
 	case http.StatusSwitchingProtocols:
-		return response.StatusCode, "protocol_upgrade_rejected"
+		return state, "protocol_upgrade_rejected"
 	}
-	n, err := io.Copy(io.Discard, io.LimitReader(response.Body, limit+1))
+	n, err := io.Copy(sink, io.LimitReader(response.Body, limit+1))
 	if n > limit {
-		return response.StatusCode, "response_body_limit"
+		return state, "response_body_limit"
 	}
 	if err != nil {
-		return response.StatusCode, classify(ctx, err)
+		return state, classify(ctx, err)
 	}
-	return response.StatusCode, ""
+	state.ReadComplete = true
+	return state, ""
 }
 
 func classify(ctx context.Context, err error) string {
@@ -202,6 +214,14 @@ func classify(ctx context.Context, err error) string {
 		return "destination_rejected"
 	case errors.As(err, &certificate):
 		return "tls_verification"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection_refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection_reset"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.EPIPE):
+		return "connection_closed"
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return "connection_unreachable"
 	}
 	// net/http exposes the header limit failure as an untyped diagnostic.
 	headerLimit := fmt.Sprintf("net/http: server response headers exceeded %d bytes; aborted", maxResponseHeaderBytes)
@@ -209,6 +229,10 @@ func classify(ctx context.Context, err error) string {
 		if cause.Error() == headerLimit {
 			return "response_header_limit"
 		}
+	}
+	var networkError *net.OpError
+	if errors.As(err, &networkError) && networkError.Op == "dial" {
+		return "connection_failed"
 	}
 	return "transport_error"
 }
