@@ -1,0 +1,131 @@
+package cli
+
+import (
+	"bytes"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func scenarioFile(t *testing.T, target string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "scenario.yaml")
+	input := fmt.Sprintf(`version: 1
+target: %s
+request:
+  method: POST
+  path: /private-path?private-query-key=private-query-value
+  headers:
+    Authorization: Bearer private-token
+    Cookie: private-cookie
+    Private-Header-Name: private-header-value
+  body: '{"private-body-key":"private-body-value"}'
+execution:
+  request_count: 2
+  concurrency: 1
+  limits: {request_timeout: 1s, overall_timeout: 4s, max_response_bytes: 512}
+state_assertions:
+  - key: private-assertion-key
+    equals: private-assertion-value
+`, target)
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCLI(t *testing.T) {
+	path := scenarioFile(t, "http://127.0.0.1:8080")
+	unsafePath := scenarioFile(t, "http://user:private-password@127.0.0.1:8080")
+	missingPath := filepath.Join(t.TempDir(), "missing.yaml")
+	tests := []struct {
+		name           string
+		args           []string
+		code           int
+		stdout, stderr string
+	}{
+		{"default help", nil, 0, "Usage:", ""},
+		{"help command", []string{"help"}, 0, "Usage:", ""},
+		{"help flag", []string{"--help"}, 0, "Usage:", ""},
+		{"run help", []string{"run", "--help"}, 0, "Validate a versioned YAML scenario", ""},
+		{"help for run", []string{"help", "run"}, 0, "Validate a versioned YAML scenario", ""},
+		{"version command", []string{"version"}, 0, "faultline 0.1.0-dev\n", ""},
+		{"version flag", []string{"--version"}, 0, "faultline 0.1.0-dev\n", ""},
+		{"unknown command", []string{"private-argument"}, 2, "", "invalid command"},
+		{"extra version argument", []string{"version", "private-argument"}, 2, "", "invalid command"},
+		{"missing scenario", []string{"run", "--dry-run"}, 2, "", "Usage:"},
+		{"unknown run flag", []string{"run", path, "--private-argument"}, 2, "", "Usage:"},
+		{"duplicate flag", []string{"run", path, "--dry-run", "--dry-run"}, 2, "", "Usage:"},
+		{"extra scenario", []string{"run", path, "private-argument", "--dry-run"}, 2, "", "Usage:"},
+		{"execution disabled", []string{"run", path}, 1, "", "HTTP execution engine is not implemented"},
+		{"valid dry run", []string{"run", path, "--dry-run"}, 0, "Dry run (no requests sent)", ""},
+		{"flag before path", []string{"run", "--dry-run", path}, 0, "Dry run (no requests sent)", ""},
+		{"unsafe target", []string{"run", unsafePath, "--dry-run"}, 1, "", "literal loopback IP"},
+		{"missing file", []string{"run", missingPath, "--dry-run"}, 1, "", "could not open scenario file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := Run(tt.args, &out, &errOut)
+			if code != tt.code || !matchesOutput(out.String(), tt.stdout) || !matchesOutput(errOut.String(), tt.stderr) {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+			}
+			if strings.Contains(out.String()+errOut.String(), "private-") {
+				t.Fatal("output exposed a private scenario or argument value")
+			}
+		})
+	}
+}
+
+func matchesOutput(got, want string) bool {
+	if want == "" {
+		return got == ""
+	}
+	return strings.Contains(got, want)
+}
+
+func TestDryRunRedactsWithoutConnecting(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	target := "http://" + listener.Addr().String()
+	path := scenarioFile(t, target)
+	var out, errOut bytes.Buffer
+	code := Run([]string{"run", path, "--dry-run"}, &out, &errOut)
+	if code != 0 || errOut.Len() != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	for _, want := range []string{
+		"Target: " + target, "Method: POST", "Path: [redacted]", "Query: [redacted]",
+		"Headers: 3 (names and values redacted)", "Body: [redacted]", "Requests: 2",
+		"Concurrency: 1", "Request timeout: 1s", "State assertions declared: 1",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+	for _, secret := range []string{"private-", "Authorization", "Bearer", "Cookie", "Private-Header-Name"} {
+		if strings.Contains(out.String(), secret) {
+			t.Errorf("preview leaked %q", secret)
+		}
+	}
+
+	if err := listener.SetDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.AcceptTCP()
+	if err == nil {
+		conn.Close()
+		t.Fatal("dry-run connected to the target")
+	}
+	if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+		t.Fatalf("expected unused listener to time out, got %v", err)
+	}
+}

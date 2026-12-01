@@ -1,0 +1,6 @@
+/faultline
+/faultline.exe
+/bin/
+*.test
+coverage.out
+.DS_Store
