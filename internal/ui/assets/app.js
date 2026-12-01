@@ -4,21 +4,11 @@ const byID = (id) => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
 const MAX_BYTES = 2 * 1024 * 1024;
 const dash = "—";
-const codeLabels = {
-  overlap_not_observed: "Required client overlap was not observed.",
-  dispatch_window_exceeded: "Observed dispatch spread exceeded the required window.",
-  delivery_incomplete: "Delivery did not finish. Verification was skipped.",
-  delivery_status_mismatch: "At least one delivery returned an unexpected HTTP status.",
-  missing_evidence: "At least one assertion could not find its evidence.",
-  invalid_json: "Verification evidence could not be read as valid JSON.",
-  canceled: "Verification was interrupted.",
-};
-
 let rawJSON = "";
 let currentReport;
+let currentFilename;
 let request;
-let selectedBar;
-let selectedRow;
+let selectedMark;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -27,10 +17,9 @@ function element(tag, text, className) {
   return node;
 }
 
-function svg(tag, attrs, text) {
+function svg(tag, attrs) {
   const node = document.createElementNS(SVG, tag);
   for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-  if (text !== undefined) node.textContent = text;
   return node;
 }
 
@@ -64,8 +53,8 @@ function cell(text, heading = false) {
   return node;
 }
 
-function chip(code) {
-  const node = element("span", label(code), "chip");
+function statusText(code) {
+  const node = element("span", label(code));
   node.dataset.tone = {matched: "good", mismatch: "bad", missing: "warn"}[code] || "neutral";
   return node;
 }
@@ -99,63 +88,117 @@ function timingCell(value) {
 }
 
 function renderSummary(report) {
-  const {execution_outcome: outcome, verification: verification, counts, plan} = report;
-  const [executionText, tone, detail] = {
-    completed: ["Completed", "info", "Every planned response body was read."],
-    failed: ["Failed", "bad", "Delivery stopped after a runtime failure."],
-    incomplete: ["Incomplete", "warn", "Delivery was incomplete."],
-    canceled: ["Canceled", "warn", "Execution was interrupted."],
-    planned: ["Planned", "neutral", "The schedule was generated without network activity."],
-  }[outcome];
-  setResult("execution", executionText, tone);
-  const reason = report.execution_reason ? " · " + label(report.execution_reason) : "";
-  byID("execution-detail").textContent = detail + reason;
-  const verdict = verification.verdict;
-  setResult("verdict", verdict === "NOT_EVALUATED" ? "NOT EVALUATED" : verdict, {
+  const {execution_outcome: outcome, verification, counts, plan} = report;
+  setResult("execution", outcome, {
+    failed: "bad", incomplete: "warn", canceled: "warn",
+  }[outcome] || "neutral");
+  byID("execution-detail").textContent = label(report.execution_reason);
+  setResult("verdict", verification.verdict, {
     PASS: "good", FAIL: "bad", INCONCLUSIVE: "warn", NOT_EVALUATED: "neutral",
-  }[verdict]);
-  const verdictDetail = codeLabels[verification.reason] || (verification.reason ?
-    label(verification.reason) : {
-      PASS: "All evaluated checks passed.",
-      FAIL: "At least one state assertion mismatched.",
-      NOT_EVALUATED: "No verification verdict was produced.",
-    }[verdict]);
-  byID("verdict-detail").textContent = verdictDetail;
+  }[verification.verdict]);
+  byID("verdict-detail").textContent = label(verification.reason);
   fillList("run-meta", [
-    ["Concurrency", plan.concurrency],
-    ["Seed", plan.seed ?? "None"],
-    ["Exit code", report.exit_code],
-  ]);
-  fillList("counts", [
-    ["Planned", counts.planned],
-    ["Attempted", counts.attempted],
-    ["Headers received", counts.headers_received],
+    ["Attempted / planned", counts.attempted + " / " + counts.planned],
+    ["Headers", counts.headers_received],
     ["Reads complete", counts.reads_completed],
     ["Status mismatches", counts.status_mismatches],
+    ["Concurrency", plan.concurrency],
+    ["Seed", plan.seed ?? dash],
     ["Peak client in-flight", counts.attempted ? report.peak_client_in_flight : dash],
+    ["Max batch dispatch spread", counts.attempted ? timeLabel(report.max_batch_dispatch_spread_ns) : dash],
+    ["Exit code", report.exit_code],
   ]);
+}
+
+function intervalDetails(d) {
+  return "#" + d.sequence + " · dispatch " + d.dispatch_offset_ns +
+    " ns · completion " + d.completion_offset_ns + " ns · duration " + d.duration_ns + " ns";
+}
+
+function selectInterval(mark) {
+  if (selectedMark) {
+    selectedMark.tabIndex = -1;
+    selectedMark.setAttribute("aria-pressed", "false");
+    selectedMark.closest("tr").classList.remove("selected");
+  }
+  selectedMark = mark;
+  mark.tabIndex = 0;
+  mark.setAttribute("aria-pressed", "true");
+  mark.closest("tr").classList.add("selected");
+  byID("interval").textContent = mark.title;
+}
+
+function traceMark(d, end) {
+  const mark = element("button", undefined, "trace-mark");
+  mark.type = "button";
+  mark.title = intervalDetails(d);
+  mark.setAttribute("aria-label", mark.title);
+  mark.setAttribute("aria-pressed", "false");
+  mark.tabIndex = -1;
+  if (d.error_code) mark.dataset.tone = "bad";
+
+  const plot = svg("svg", {viewBox: "0 0 1000 16", preserveAspectRatio: "none", "aria-hidden": "true"});
+  const line = (attrs) => svg("line", {...attrs, "vector-effect": "non-scaling-stroke"});
+  plot.append(line({x1: 4, x2: 996, y1: 8, y2: 8, class: "grid"}));
+  const x = (ns) => end === 0n ? 4 : 4 + Number(BigInt(ns) * 992000n / end) / 1000;
+  const start = x(d.dispatch_offset_ns);
+  const finish = x(d.completion_offset_ns);
+  plot.append(start === finish
+    ? line({x1: start, x2: start, y1: 4, y2: 12, class: "interval point"})
+    : line({x1: start, x2: finish, y1: 8, y2: 8, class: "interval"}));
+  mark.append(plot);
+  return mark;
 }
 
 function renderDeliveries(report) {
   byID("delivery-count").textContent = report.counts.planned;
-  rows("delivery-rows", report.deliveries, (delivery) => {
-    const d = delivery;
+  let end = 0n;
+  for (const d of report.deliveries) {
+    if (d.attempted && BigInt(d.completion_offset_ns) > end) end = BigInt(d.completion_offset_ns);
+  }
+  byID("axis-start").textContent = report.counts.attempted ? "0 ns" : "";
+  byID("axis-end").textContent = end > 0n ? timeLabel(end) : "";
+  selectedMark = null;
+  const marks = [];
+  rows("delivery-rows", report.deliveries, (d) => {
     const row = element("tr", undefined, d.attempted ? "" : "unattempted");
-    row.id = "delivery-" + d.sequence;
+    const trace = cell(d.attempted ? undefined : "Unattempted");
+    trace.className = "trace-cell";
+    if (d.attempted) {
+      const mark = traceMark(d, end);
+      const index = marks.push(mark) - 1;
+      mark.addEventListener("click", () => selectInterval(mark));
+      mark.addEventListener("keydown", (event) => {
+        const next = {
+          ArrowUp: Math.max(0, index - 1),
+          ArrowDown: Math.min(marks.length - 1, index + 1),
+          Home: 0, End: marks.length - 1,
+        }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        selectInterval(marks[next]);
+        marks[next].focus();
+      });
+      trace.append(mark);
+    }
+
     const check = cell();
-    check.append(chip(d.status_check));
+    check.append(statusText(d.status_check));
     row.append(
       cell("#" + d.sequence, true),
-      cell(d.attempted ? d.dispatch_order : "Unattempted"),
+      trace,
+      d.attempted ? timingCell(d.duration_ns) : cell(dash),
+      cell(d.attempted ? d.dispatch_order : dash),
       cell(d.attempted ? d.completion_order : dash),
       cell(d.http_status || (d.attempted ? "Unconfirmed" : dash)),
-      d.attempted ? timingCell(d.duration_ns) : cell(dash),
       cell(d.attempted ? (d.read_complete ? "Complete" : "Incomplete") : dash),
       check,
       cell(d.error_code || dash),
     );
     return row;
   });
+  if (marks.length) selectInterval(marks[0]);
+  else byID("interval").textContent = "No observed client timing.";
 }
 
 const ASSERTION_PAGE_SIZE = 100;
@@ -166,6 +209,7 @@ function renderAssertions(verification, counts) {
   byID("assertion-count").textContent = assertions.length;
   byID("assertions-empty").hidden = assertions.length !== 0;
   byID("assertion-table").hidden = assertions.length === 0;
+  byID("assertion-summary").hidden = !assertions.length && !verification.http_status;
   const http = verification.http_status ?
     "Verification HTTP " + verification.http_status + " · Read " + (verification.read_complete ? "complete" : "incomplete") + " · " : "";
   byID("assertion-summary").textContent = http +
@@ -182,13 +226,13 @@ function renderAssertionPage(assertions, page) {
   const table = byID("assertion-table");
   table.scrollTop = 0;
   byID("assertion-pages").hidden = last === 0;
-  byID("assertion-range").textContent = (start + 1) + "–" + end + " of " + assertions.length;
+  byID("assertion-range").textContent = end ? (start + 1) + "–" + end + " of " + assertions.length : "";
   byID("assertion-first").disabled = byID("assertion-prev").disabled = assertionPage === 0;
   byID("assertion-last").disabled = byID("assertion-next").disabled = assertionPage === last;
   rows("assertion-rows", assertions.slice(start, end), (assertion) => {
     const row = element("tr");
     const outcome = cell();
-    outcome.append(chip(assertion.outcome));
+    outcome.append(statusText(assertion.outcome));
     row.append(cell("#" + assertion.id, true), outcome);
     return row;
   });
@@ -206,8 +250,10 @@ for (const [id, getPage] of Object.entries({
   });
 }
 
-function renderPlan(plan) {
+function renderPlan(report) {
+  const {plan} = report;
   const metadata = [
+    ["Schema", report.schema_version], ["Planner", report.planner_version], ["Report version", report.faultline_version],
     ["Order", plan.order], ["Delay mode", plan.delay_mode], ["Initial delay", timeLabel(plan.initial_delay_ns)],
     ["Between batches", timeLabel(plan.between_batches_ns)],
   ];
@@ -220,159 +266,29 @@ function renderPlan(plan) {
   });
 }
 
-function selectInterval(delivery, bar) {
-  if (selectedBar) {
-    selectedBar.classList.remove("active");
-    selectedBar.setAttribute("tabindex", "-1");
-    selectedBar.setAttribute("aria-pressed", "false");
-  }
-  if (selectedRow) selectedRow.classList.remove("active");
-  selectedBar = bar;
-  bar.classList.add("active");
-  bar.setAttribute("tabindex", "0");
-  bar.setAttribute("aria-pressed", "true");
-  selectedRow = byID("delivery-" + delivery.sequence);
-  selectedRow.classList.add("active");
-  byID("interval").textContent = intervalDetails(delivery);
-}
-
-function intervalDetails(d) {
-  return "#" + d.sequence + " · " + d.dispatch_offset_ns + " → " +
-    d.completion_offset_ns + " ns · " + d.duration_ns + " ns duration";
-}
-
-function renderTimeline(report, keepSelection = false) {
-  const previous = keepSelection ? selectedBar?.dataset.sequence : undefined;
-  const restoreFocus = previous && document.activeElement === selectedBar;
-  const graph = byID("timeline");
-  const attempts = report.deliveries.filter((d) => d.attempted);
-  graph.replaceChildren();
-  selectedBar = null;
-  selectedRow = null;
-  byID("timeline-scroll").hidden = attempts.length === 0;
-  const placeholder = byID("timeline-empty");
-  placeholder.hidden = attempts.length !== 0;
-  placeholder.textContent = report.execution_outcome === "planned" ?
-    "Planned deliveries are listed in the Plan tab." : "No delivery attempts were recorded.";
-  byID("interval").textContent = attempts.length ?
-    "Max batch dispatch spread: " + timeLabel(report.max_batch_dispatch_spread_ns) : "No observed timing.";
-  const markerLegend = byID("short-intervals");
-  markerLegend.hidden = true;
-  if (!attempts.length) return;
-
-  const end = attempts.reduce((max, d) => {
-    const offset = BigInt(d.completion_offset_ns);
-    return offset > max ? offset : max;
-  }, 0n);
-  const width = Math.max(250, byID("timeline-scroll").clientWidth);
-  const narrow = width < 550;
-  const left = narrow ? 34 : 59;
-  const right = width - (narrow ? 80 : 90);
-  const tickCount = end < 4n ? Math.max(1, Number(end)) : (narrow ? 2 : 4);
-  const scale = timeScale(end);
-  const height = 39 + attempts.length * 27;
-  const x = (ns) => end === 0n ? left : left + (right - left) * Number(ns) / Number(end);
-  graph.setAttribute("viewBox", "0 0 " + width + " " + height);
-  const items = document.createDocumentFragment();
-  for (let i = 0; i <= (end === 0n ? 0 : tickCount); i++) {
-    const offset = end * BigInt(i) / BigInt(tickCount);
-    const position = left + (end === 0n ? 0 : (right - left) * i / tickCount);
-    items.append(
-      svg("line", {x1: position, x2: position, y1: 29, y2: height - 8, class: "grid"}),
-      svg("text", {x: position, y: 18, class: "tick", "text-anchor": i ? "middle" : "start"}, timeLabel(offset, scale)),
-    );
-  }
-  items.append(svg("line", {x1: left, x2: right, y1: 29, y2: 29, class: "axis"}));
-  const bars = [];
-  let restored;
-  for (const [index, d] of attempts.entries()) {
-    const y = 46 + index * 27;
-    const start = x(d.dispatch_offset_ns);
-    const finish = x(d.completion_offset_ns);
-    const description = intervalDetails(d);
-    items.append(
-      svg("line", {x1: left, x2: right, y1: y, y2: y, class: "track"}),
-      svg("text", {x: narrow ? 7 : 13, y: y + 4, class: "lane"}, "#" + d.sequence),
-      svg("text", {x: right + 12, y: y + 4, class: "tick"}, timeLabel(d.duration_ns)),
-    );
-    const isPoint = finish - start < 2;
-    if (isPoint) markerLegend.hidden = false;
-    const shape = isPoint ? {cx: (start + finish) / 2, cy: y, r: 2.5} :
-      {x: start, y: y - 6, width: finish - start, height: 12, rx: 2};
-    const bar = svg(isPoint ? "circle" : "rect", {
-      ...shape, class: "interval" + (d.error_code ? " failed" : ""),
-      tabindex: index === 0 ? 0 : -1, "data-sequence": d.sequence,
-      role: "button", "aria-label": description, "aria-pressed": "false",
-    });
-    if (previous === String(d.sequence)) restored = [d, bar];
-    bar.append(svg("title", {}, description));
-    bar.addEventListener("click", () => selectInterval(d, bar));
-    bar.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        selectInterval(d, bar);
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const next = Math.max(0, Math.min(bars.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
-        selectInterval(attempts[next], bars[next]);
-        bars[next].focus();
-      }
-    });
-    bars.push(bar);
-    items.append(bar);
-  }
-  graph.append(items);
-  if (restored) {
-    bars[0].setAttribute("tabindex", "-1");
-    selectInterval(...restored);
-    if (restoreFocus) restored[1].focus({preventScroll: true});
-  }
-}
-
 function showReport(text, filename) {
   const report = parseReport(text);
   currentReport = report;
+  currentFilename = filename || "Startup report";
   rawJSON = text;
   byID("raw-source").textContent = rawJSON;
-  byID("copy-result").textContent = "";
-  byID("source").textContent = filename || "Report supplied on startup";
+  byID("copy").hidden = false;
+  const source = byID("source");
+  source.textContent = currentFilename;
+  source.title = currentFilename;
+  source.tabIndex = 0;
   renderSummary(report);
   renderDeliveries(report);
   renderAssertions(report.verification, report.counts.assertions);
-  renderPlan(report.plan);
+  renderPlan(report);
   byID("report").hidden = false;
   byID("empty").hidden = true;
-  renderTimeline(report);
-  updateScrollHints();
-  byID("report-footer").textContent = "Report schema " + report.schema_version +
-    " · Planner " + report.planner_version + " · Faultline " + report.faultline_version;
 }
-
-function updateScrollHints() {
-  for (const table of document.querySelectorAll("[data-scroll-hint]")) {
-    byID(table.dataset.scrollHint).hidden = table.scrollWidth <= table.clientWidth;
-  }
-}
-
-let resizeFrame;
-let lastWidth = document.documentElement.clientWidth;
-window.addEventListener("resize", () => {
-  if (resizeFrame !== undefined) return;
-  resizeFrame = requestAnimationFrame(() => {
-    resizeFrame = undefined;
-    const width = document.documentElement.clientWidth;
-    if (currentReport && width !== lastWidth) {
-      renderTimeline(currentReport, true);
-      updateScrollHints();
-    }
-    lastWidth = width;
-  });
-});
 
 function notice(message, kind = "error") {
   const banner = byID("status");
   banner.textContent = kind === "error" && currentReport ?
-    message + " The previous report is still displayed." : message;
+    message + " Still showing " + currentFilename + "." : message;
   banner.dataset.kind = kind;
   banner.hidden = !message;
 }
@@ -382,7 +298,7 @@ async function loadReport(file) {
   const pending = new AbortController();
   request = pending;
   if (file && file.size > MAX_BYTES) {
-    notice("Report is larger than 2 MiB. Choose a smaller Faultline JSON report.");
+    notice("Report exceeds 2 MiB.");
     return;
   }
   if (file) notice("Validating report…", "progress");
@@ -394,20 +310,20 @@ async function loadReport(file) {
     if (response.status === 204) return;
     if (!response.ok) {
       notice({
-        400: "Invalid report. Choose a JSON report generated by Faultline.",
-        413: "Report is larger than 2 MiB. Choose a smaller Faultline JSON report.",
-        422: "Incompatible report. Its schema or planner version is unsupported.",
-        503: "The inspector is busy. Try opening the report again.",
+        400: "Invalid report.",
+        413: "Report exceeds 2 MiB.",
+        422: "Unsupported report version.",
+        503: "Inspector busy. Try again.",
       }[response.status] || "Could not load the report.");
       return;
     }
     const text = await response.text();
     if (!pending.signal.aborted) {
-      showReport(text, file && file.name);
-      notice(file ? "Report loaded." : "", "success");
+      showReport(text, file ? file.name : byID("source").dataset.startupName);
+      notice("");
     }
   } catch (error) {
-    if (error.name !== "AbortError") notice("Could not load the report. Check the local inspector and try again.");
+    if (!pending.signal.aborted && error.name !== "AbortError") notice("Could not load report.");
   }
 }
 
@@ -455,7 +371,6 @@ function showTab(tab) {
     item.tabIndex = selected ? 0 : -1;
     byID(item.getAttribute("aria-controls")).hidden = !selected;
   }
-  updateScrollHints();
 }
 for (const [index, tab] of tabs.entries()) {
   tab.addEventListener("click", () => showTab(tab));
@@ -475,8 +390,9 @@ for (const [index, tab] of tabs.entries()) {
 byID("copy").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(rawJSON);
-    byID("copy-result").textContent = "Copied";
+    notice("JSON copied.", "success");
   } catch {
+    showTab(byID("tab-raw"));
     const source = byID("raw-source");
     source.focus();
     const range = document.createRange();
@@ -484,7 +400,7 @@ byID("copy").addEventListener("click", async () => {
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    byID("copy-result").textContent = "JSON selected. Use your browser’s copy shortcut.";
+    notice("JSON selected. Use your browser’s copy shortcut.", "progress");
   }
 });
 

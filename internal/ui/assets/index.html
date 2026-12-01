@@ -3,130 +3,85 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <title>Faultline · Report inspector</title>
+  <meta name="color-scheme" content="light dark">
+  <title>Faultline report inspector</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to report</a>
-  <header class="topbar">
-    <div class="shell masthead">
-      <a class="wordmark" href="/" aria-label="Faultline report inspector home">
-        <svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="5"/><path d="M6 14h5l3-6 2 12 3-6h3"/></svg>
-        <strong>Faultline</strong>
-      </a>
-      <span class="top-caption">Report inspector</span>
-      <span class="local"><span aria-hidden="true"></span>Local · Read only</span>
+  <header class="toolbar" aria-label="Report toolbar">
+    <div class="app-name"><strong>faultline</strong> <span class="mono">{{FAULTLINE_VERSION}}</span></div>
+    <span id="source" class="mono" data-startup-name="{{STARTUP_FILENAME}}"></span>
+    <div class="toolbar-actions">
+      <button type="button" id="choose">Open report</button>
+      <button type="button" id="copy" hidden>Copy JSON</button>
     </div>
+    <input type="file" id="file" accept=".json,application/json" hidden>
   </header>
-  <main id="main" class="shell workspace" tabindex="-1">
-    <div class="page-heading">
-      <div class="heading-content">
-        <h1>Execution report</h1>
-        <p id="source" class="source">Open a Faultline JSON report to inspect a run.</p>
-      </div>
-      <button type="button" class="button primary" id="choose">
-        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 15V6h5l2 2h7v7H3Zm7-2v-3m-2 1.5h4"/></svg>
-        Open report
-      </button>
-      <input type="file" id="file" accept=".json,application/json" hidden>
-    </div>
 
-    <div id="status" class="notice" role="status" aria-live="polite" hidden></div>
-    <div id="drop-target" class="drop-target" hidden aria-hidden="true">Drop to inspect the report</div>
-
-    <section id="empty" class="empty panel" aria-labelledby="empty-title">
-      <svg viewBox="0 0 42 42" width="42" height="42" aria-hidden="true"><path d="M11 6h13l7 7v22H11V6Zm13 0v8h7M16 21h10m-10 6h7"/></svg>
-      <h2 id="empty-title">No report loaded</h2>
-      <p>Drop a JSON report here or use Open report.</p>
-      <code>faultline run scenario.yaml --format json &gt; run.json</code>
-    </section>
+  <main id="main" tabindex="-1">
+    <div id="status" class="notice" role="status" hidden></div>
+    <div id="drop-target" class="drop-target" hidden aria-hidden="true">Drop JSON report</div>
+    <p id="empty" class="empty">No report loaded.</p>
 
     <div id="report" hidden>
-      <section class="panel summary" aria-label="Run overview">
-        <div class="summary-top">
-          <div class="summary-result">
-            <span class="field-label">Execution</span>
-            <div id="execution" class="result-value"></div>
-            <div id="execution-detail" class="result-detail"></div>
-          </div>
-          <div class="summary-result">
-            <span class="field-label">Verification</span>
-            <div id="verdict" class="result-value"></div>
-            <div id="verdict-detail" class="result-detail"></div>
-          </div>
-          <dl class="run-meta" id="run-meta"></dl>
-        </div>
-        <dl class="counts" id="counts"></dl>
+      <section class="summary" aria-label="Execution summary">
+        <dl class="status-strip">
+          <div><dt>Execution</dt><dd><strong id="execution"></strong><span id="execution-detail"></span></dd></div>
+          <div><dt>Verification</dt><dd><strong id="verdict"></strong><span id="verdict-detail"></span></dd></div>
+        </dl>
+        <dl class="key-values" id="run-meta"></dl>
       </section>
 
-      <section class="panel timeline-panel" aria-labelledby="timeline-title">
-        <div class="section-header">
-          <div>
-            <h2 id="timeline-title">Delivery timeline</h2>
-            <p>Observed client intervals · Offsets from run start</p>
-          </div>
-        </div>
-        <div id="timeline-scroll" class="timeline-scroll" role="region" aria-label="Scrollable delivery timeline" tabindex="0" hidden>
-          <svg id="timeline" xmlns="http://www.w3.org/2000/svg" aria-label="Delivery intervals by sequence"></svg>
-        </div>
-        <p id="timeline-empty" class="section-empty" hidden></p>
-        <div class="timeline-footer">
-          <span id="interval" class="mono">Select an interval for exact timing.</span>
-          <span id="short-intervals" hidden>Dots mark intervals too short to draw at this scale.</span>
-          <span>Client overlap does not measure server overlap.</span>
-        </div>
-      </section>
-
-      <section class="panel inspector" aria-label="Report details">
+      <section class="inspector" aria-label="Report details">
         <div class="tab-strip" role="tablist" aria-label="Report detail views">
-          <button id="tab-deliveries" role="tab" type="button" aria-selected="true" aria-controls="deliveries" tabindex="0">Deliveries<span id="delivery-count"></span></button>
-          <button id="tab-assertions" role="tab" type="button" aria-selected="false" aria-controls="assertions" tabindex="-1">Assertions<span id="assertion-count"></span></button>
+          <button id="tab-deliveries" role="tab" type="button" aria-selected="true" aria-controls="deliveries" tabindex="0">Deliveries <span id="delivery-count"></span></button>
+          <button id="tab-assertions" role="tab" type="button" aria-selected="false" aria-controls="assertions" tabindex="-1">Assertions <span id="assertion-count"></span></button>
           <button id="tab-plan" role="tab" type="button" aria-selected="false" aria-controls="plan" tabindex="-1">Plan</button>
           <button id="tab-raw" role="tab" type="button" aria-selected="false" aria-controls="raw" tabindex="-1">Raw JSON</button>
         </div>
-        <div id="deliveries" role="tabpanel" aria-labelledby="tab-deliveries" tabindex="0">
-          <p class="scroll-hint" id="delivery-scroll-hint" hidden>↔ Scroll for more delivery columns</p>
-          <div class="table-scroll" role="region" aria-label="Delivery observations" data-scroll-hint="delivery-scroll-hint" aria-describedby="delivery-scroll-hint" tabindex="0">
-            <table>
-              <thead><tr><th scope="col">Sequence</th><th scope="col">Dispatch</th><th scope="col">Completion</th><th scope="col">HTTP</th><th scope="col">Duration</th><th scope="col">Read</th><th scope="col">Status check</th><th scope="col">Error code</th></tr></thead>
+        <div id="deliveries" role="tabpanel" aria-labelledby="tab-deliveries">
+          <div class="table-scroll trace-scroll" role="region" aria-label="Delivery trace, scrollable" tabindex="0">
+            <table class="trace-table">
+              <thead><tr>
+                <th scope="col">Seq</th>
+                <th scope="col" class="trace-column">Client offsets <span class="muted">(run start)</span>
+                  <div class="trace-axis" aria-hidden="true"><span id="axis-start">0 ns</span><span id="axis-end"></span></div>
+                </th>
+                <th scope="col">Duration</th><th scope="col">Dispatch rank</th><th scope="col">Completion rank</th>
+                <th scope="col">HTTP</th><th scope="col">Read</th><th scope="col">Status check</th><th scope="col">Error code</th>
+              </tr></thead>
               <tbody id="delivery-rows"></tbody>
             </table>
           </div>
+          <p id="interval" class="detail-line mono" role="status"></p>
         </div>
-        <div id="assertions" role="tabpanel" aria-labelledby="tab-assertions" tabindex="0" hidden>
-          <p class="pane-caption" id="assertion-summary"></p>
-          <p class="section-empty" id="assertions-empty" hidden>No state assertions in this report.</p>
-          <div id="assertion-table" class="table-scroll" role="region" aria-label="State assertions" tabindex="0">
+        <div id="assertions" role="tabpanel" aria-labelledby="tab-assertions" hidden>
+          <p class="detail-line mono" id="assertion-summary" hidden></p>
+          <p class="detail-line" id="assertions-empty" hidden>No state assertions.</p>
+          <div id="assertion-table" class="table-scroll" role="region" aria-label="State assertions, scrollable" tabindex="0">
             <table><thead><tr><th scope="col">Assertion ID</th><th scope="col">Outcome</th></tr></thead><tbody id="assertion-rows"></tbody></table>
           </div>
           <div class="assertion-pages" id="assertion-pages" hidden>
-            <span id="assertion-range" role="status" aria-live="polite"></span>
-            <button type="button" class="button secondary" id="assertion-first">First</button>
-            <button type="button" class="button secondary" id="assertion-prev">Previous</button>
-            <button type="button" class="button secondary" id="assertion-next">Next</button>
-            <button type="button" class="button secondary" id="assertion-last">Last</button>
+            <span id="assertion-range" class="mono" role="status"></span>
+            <button type="button" id="assertion-first">First</button>
+            <button type="button" id="assertion-prev">Previous</button>
+            <button type="button" id="assertion-next">Next</button>
+            <button type="button" id="assertion-last">Last</button>
           </div>
         </div>
-        <div id="plan" role="tabpanel" aria-labelledby="tab-plan" tabindex="0" hidden>
-          <dl class="plan-meta" id="plan-meta"></dl>
-          <p class="scroll-hint" id="plan-scroll-hint" hidden>↔ Scroll for more plan columns</p>
-          <div class="table-scroll" role="region" aria-label="Planned delivery sequence" data-scroll-hint="plan-scroll-hint" aria-describedby="plan-scroll-hint" tabindex="0">
-            <table><thead><tr><th scope="col">Sequence</th><th scope="col">Original delivery ID</th><th scope="col">Batch</th><th scope="col">Delay after batch release</th></tr></thead><tbody id="plan-rows"></tbody></table>
+        <div id="plan" role="tabpanel" aria-labelledby="tab-plan" hidden>
+          <dl class="key-values" id="plan-meta"></dl>
+          <div class="table-scroll" role="region" aria-label="Planned delivery sequence, scrollable" tabindex="0">
+            <table><thead><tr><th scope="col">Seq</th><th scope="col">Original delivery ID</th><th scope="col">Batch</th><th scope="col">Delay after batch release</th></tr></thead><tbody id="plan-rows"></tbody></table>
           </div>
         </div>
-        <div id="raw" role="tabpanel" aria-labelledby="tab-raw" tabindex="0" hidden>
-          <div class="raw-header">
-            <p>Validated JSON · Nanoseconds are integers</p>
-            <button class="button secondary" type="button" id="copy">Copy JSON</button>
-            <span id="copy-result" role="status" class="copy-result"></span>
-          </div>
+        <div id="raw" role="tabpanel" aria-labelledby="tab-raw" hidden>
           <pre id="raw-source" tabindex="0" aria-label="Validated JSON"></pre>
         </div>
       </section>
     </div>
   </main>
-  <footer class="shell footer" id="report-footer"></footer>
 </body>
 </html>
