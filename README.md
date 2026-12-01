@@ -53,11 +53,21 @@ Run each example with `./faultline run <scenario>`. The concurrent duplicate exa
 
 Use `run <scenario> --format json --report FILE` to write a structured report to stdout and a new file. Use `plan <scenario>` to compute the schedule without opening network connections. Use `replay <scenario> --from FILE` to check the plan against a saved report and run the supplied scenario. See [Structured reports and replay](docs/reporting.md) for the full command syntax and JSON contract.
 
+## Inspect a report locally
+
+```sh
+./faultline ui [--report FILE] [--port PORT] [--open]
+```
+
+Open the printed `http://127.0.0.1:PORT/` address, then choose or drop a Faultline JSON report. To load a report at launch, use `./faultline ui --report run.json`. The default port is 0, which asks the OS to choose an available port. Pass `--open` to request browser launch. Press Ctrl+C to stop.
+
+The inspector shows execution and verification separately, with an interactive timeline of **client** observations, a delivery table, assertion results, the plan, and copyable JSON. Use arrow keys to move between tabs and between timeline intervals. The browser can validate reports up to 2 MiB. It can only read a startup report that you explicitly supplied and validate the files you select. The UI stays on loopback, makes no external requests, and cannot run or replay a scenario.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Completed delivery with `PASS` or `NOT_EVALUATED`. Also help, version, valid dry-run or plan, and clean demo shutdown. |
+| `0` | Completed delivery with `PASS` or `NOT_EVALUATED`. Also help, version, valid dry-run or plan, and clean demo or inspector shutdown. |
 | `1` | Inconclusive verification, runtime or output failure, or invalid scenario or report. |
 | `2` | Invalid CLI usage. |
 | `3` | Verification `FAIL` from a delivery status or state assertion mismatch. |

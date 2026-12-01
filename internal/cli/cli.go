@@ -21,6 +21,7 @@ Usage:
   faultline run <scenario> [--dry-run] [--format text|json] [--report FILE]
   faultline plan <scenario> [--format text|json] [--report FILE]
   faultline replay <scenario> --from REPORT [--format text|json] [--report FILE]
+  faultline ui [--report FILE] [--port PORT] [--open]
   faultline demo [--mode buggy|fixed|race-buggy|race-fixed] [--port PORT]
 
 Use faultline run --help for command details.
@@ -61,12 +62,17 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		if len(args) == 2 && args[0] == "help" && args[1] == "demo" {
 			return write(stdout, stderr, demoHelp)
 		}
+		if len(args) == 2 && args[0] == "help" && args[1] == "ui" {
+			return write(stdout, stderr, uiHelp)
+		}
 	case "version", "--version":
 		if len(args) == 1 {
 			return write(stdout, stderr, "faultline "+version+"\n")
 		}
 	case "run", "plan", "replay":
 		return runScenario(ctx, args[0], args[1:], stdout, stderr)
+	case "ui":
+		return runUI(ctx, args[1:], stdout, stderr)
 	case "demo":
 		return runDemo(ctx, args[1:], stdout, stderr)
 	}
