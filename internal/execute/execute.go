@@ -1,4 +1,4 @@
-// Package execute delivers validated HTTP scenarios sequentially.
+// Package execute plans and delivers validated HTTP scenarios.
 package execute
 
 import (
@@ -32,17 +32,22 @@ const (
 )
 
 type Result struct {
-	Outcome      Outcome
-	Reason       string
-	Planned      int
-	Deliveries   []Delivery
-	Verification VerificationResult
+	Outcome                Outcome
+	Reason                 string
+	Plan                   Plan
+	Deliveries             []Delivery
+	PeakInFlight           int
+	MaxBatchDispatchSpread time.Duration
+	Verification           VerificationResult
 }
 
 type Delivery struct {
-	Sequence int
-	Elapsed  time.Duration
-	Duration time.Duration
+	Sequence         int
+	DispatchOrder    int
+	CompletionOrder  int
+	Elapsed          time.Duration
+	CompletionOffset time.Duration
+	Duration         time.Duration
 	Response
 	Error string
 }
@@ -70,47 +75,40 @@ func Run(parent context.Context, s scenario.Scenario) (Result, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(e.Limits.OverallTimeout))
 	defer cancel()
 	start := time.Now()
-	transport := newTransport()
-	defer transport.CloseIdleConnections()
-
-	result := Result{Planned: int(e.RequestCount), Deliveries: make([]Delivery, 0, int(e.RequestCount))}
+	result := Result{Plan: makePlan(e)}
 	result.Verification.Verdict = NotEvaluated
 	if s.Verification != nil {
 		result.Verification = VerificationResult{Verdict: Inconclusive, Reason: "delivery_incomplete"}
 	}
-	delay := time.Duration(e.InitialDelay)
-	for sequence := 1; sequence <= result.Planned; sequence++ {
-		if !wait(ctx, delay) {
-			result.Outcome, result.Reason = stopped(parent)
-			return result, nil
+
+	transport := newTransport()
+	transport.MaxConnsPerHost = result.Plan.Concurrency
+	defer transport.CloseIdleConnections()
+	dispatch(parent, ctx, start, &result, func(batchCtx context.Context, entry PlanEntry) (Response, string) {
+		payload := body
+		if s.Request.EventBodies != nil {
+			payload = string(s.Request.EventBodies[entry.ID-1])
 		}
-		begin := time.Now()
-		requestCtx, requestCancel := context.WithTimeout(ctx, time.Duration(e.Limits.RequestTimeout))
-		entry := Delivery{Sequence: sequence, Elapsed: begin.Sub(start)}
-		entry.Response, entry.Error = exchange(requestCtx, transport, string(s.Request.Method), target,
-			headers, body, int64(e.Limits.MaxResponseBytes), io.Discard)
-		if entry.Error == "" && requestCtx.Err() != nil {
-			entry.Error = classify(requestCtx, requestCtx.Err())
+		requestCtx, requestCancel := context.WithTimeout(batchCtx, time.Duration(e.Limits.RequestTimeout))
+		defer requestCancel()
+		response, reason := exchange(requestCtx, transport, string(s.Request.Method), target,
+			headers, payload, int64(e.Limits.MaxResponseBytes), io.Discard)
+		if reason == "" && requestCtx.Err() != nil {
+			reason = classify(requestCtx, requestCtx.Err())
 		}
-		requestCancel()
-		entry.Duration = time.Since(begin)
-		result.Deliveries = append(result.Deliveries, entry)
-		if ctx.Err() != nil {
-			result.Outcome, result.Reason = stopped(parent)
-			if entry.Error != "" {
-				result.Deliveries[len(result.Deliveries)-1].Error = result.Reason
-			}
-			return result, nil
+		return response, reason
+	})
+	if result.Outcome == Completed && s.Verification != nil {
+		switch {
+		case ctx.Err() != nil:
+			result.Verification.Reason = verificationTimeout(parent, ctx, ctx)
+		case e.RequireOverlap && result.PeakInFlight < 2:
+			result.Verification.Reason = "overlap_not_observed"
+		case e.DispatchWindow != nil && result.MaxBatchDispatchSpread > time.Duration(*e.DispatchWindow):
+			result.Verification.Reason = "dispatch_window_exceeded"
+		default:
+			result.Verification = verify(parent, ctx, transport, *origin, s)
 		}
-		if entry.Error != "" {
-			result.Outcome, result.Reason = Failed, entry.Error
-			return result, nil
-		}
-		delay = time.Duration(e.BetweenRequests)
-	}
-	result.Outcome = Completed
-	if s.Verification != nil {
-		result.Verification = verify(parent, ctx, transport, *origin, s)
 	}
 	return result, nil
 }

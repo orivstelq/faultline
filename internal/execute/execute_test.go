@@ -128,7 +128,7 @@ func TestRejectBeforeExecuting(t *testing.T) {
 		{"external host on revalidation", "literal loopback", func(s *scenario.Scenario) { s.Target = "http://example.org" }},
 		{"authority in path", "origin-relative", func(s *scenario.Scenario) { s.Request.Path = "//example.org/" }},
 		{"path would be rewritten", "origin-relative", func(s *scenario.Scenario) { s.Request.Path = `/private-{path}` }},
-		{"concurrency", "concurrency must be 1", func(s *scenario.Scenario) { s.Execution.Concurrency = 2 }},
+		{"concurrency", "concurrency must be between", func(s *scenario.Scenario) { s.Execution.Concurrency = 3 }},
 		{"assertions", "require verification", func(s *scenario.Scenario) {
 			s.StateAssertions = []scenario.StateAssertion{{Path: "/private-key", Equals: "private-value"}}
 		}},

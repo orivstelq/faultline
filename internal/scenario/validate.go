@@ -33,9 +33,23 @@ func (s Scenario) Validate() error {
 	if err := s.Execution.validate(); err != nil {
 		return err
 	}
+	if s.Request.EventBodies != nil {
+		if s.Request.Body != nil {
+			return errors.New("request.body and request.event_bodies are mutually exclusive")
+		}
+		if len(s.Request.EventBodies) != int(s.Execution.RequestCount) {
+			return errors.New("request.event_bodies must have exactly request_count entries")
+		}
+	}
+	if err := s.Execution.validateSchedule(len(s.Request.EventBodies)); err != nil {
+		return err
+	}
 	if s.Verification == nil {
 		if len(s.StateAssertions) != 0 {
 			return errors.New("state_assertions require verification settings")
+		}
+		if s.Execution.RequireOverlap || s.Execution.DispatchWindow != nil {
+			return errors.New("execution concurrency conditions require state assertions")
 		}
 		return nil
 	}
@@ -157,8 +171,8 @@ func (e Execution) validate() error {
 	switch {
 	case e.RequestCount < 1 || e.RequestCount > 1000:
 		return errors.New("execution.request_count must be between 1 and 1000")
-	case e.Concurrency != 1:
-		return errors.New("execution.concurrency must be 1")
+	case e.Concurrency < 1 || e.Concurrency > 32 || e.Concurrency > e.RequestCount:
+		return errors.New("execution.concurrency must be between 1 and 32 and at most request_count")
 	case e.InitialDelay < 0 || e.InitialDelay > duration(30*time.Second):
 		return errors.New("execution.initial_delay must be between 0s and 30s")
 	case e.BetweenRequests < 0 || e.BetweenRequests > duration(30*time.Second):
@@ -168,10 +182,14 @@ func (e Execution) validate() error {
 	case e.Limits.OverallTimeout < e.Limits.RequestTimeout || e.Limits.OverallTimeout > duration(5*time.Minute):
 		return errors.New("execution.limits.overall_timeout must be at least request_timeout and at most 5m")
 	case e.InitialDelay >= e.Limits.OverallTimeout ||
-		(e.RequestCount > 1 && e.BetweenRequests >= e.Limits.OverallTimeout):
+		(e.RequestCount > e.Concurrency && e.BetweenRequests >= e.Limits.OverallTimeout):
 		return errors.New("execution delays before scheduled requests must be less than overall_timeout")
 	case e.Limits.MaxResponseBytes < 1 || e.Limits.MaxResponseBytes > 1024*1024:
 		return errors.New("execution.limits.max_response_bytes must be between 1 and 1048576")
+	case (e.RequireOverlap || e.DispatchWindow != nil) && e.Concurrency == 1:
+		return errors.New("execution concurrency conditions require at least two workers")
+	case e.DispatchWindow != nil && (*e.DispatchWindow <= 0 || *e.DispatchWindow > e.Limits.OverallTimeout):
+		return errors.New("execution.dispatch_window must be positive and at most overall_timeout")
 	}
 	return nil
 }

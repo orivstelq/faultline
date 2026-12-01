@@ -1,6 +1,6 @@
 # Faultline
 
-Faultline is a local-first Go CLI for running repeatable HTTP scenarios against literal loopback targets and verifying business state with typed assertions.
+Faultline is a local-first Go CLI for scheduling bounded HTTP deliveries against literal loopback targets and verifying business state with typed assertions.
 
 ## Build and run
 
@@ -14,6 +14,8 @@ go build -o ./faultline ./cmd/faultline
 ```
 
 Run without `--dry-run` to send requests. The summary separates attempts, response headers received, and fully read responses. HTTP completion describes delivery. The verification verdict describes what the retrieved state shows about the declared assertions.
+
+Delivery plans support up to 32 workers, explicit per-delivery delays, and seeded jitter or shuffling. Reports show planned slots separately from measured client dispatch and completion. A seed reproduces the plan. Observed timing and network order can vary.
 
 ## Try duplicate delivery
 
@@ -32,6 +34,20 @@ In another terminal, run both scenarios. Each delivers the same event twice and 
 ```
 
 On fresh demos, buggy mode reports `FAIL` and exits 3 because it creates two orders. Fixed mode reports `PASS` and exits 0 because it creates one. Both receive two events. Restart the demos to reset state, or stop them with Ctrl+C.
+
+## Try concurrent duplicate delivery
+
+Start `./faultline demo --mode race-buggy --port 8083` or `./faultline demo --mode race-fixed --port 8083`. Use a fresh instance for each scenario so the order count starts at zero.
+
+| Example | Demo mode | Expected verdict |
+| --- | --- | --- |
+| `examples/sequential-race.yaml` | Either race mode | `PASS` |
+| `examples/concurrent-duplicate.yaml` | `race-buggy` | `FAIL` |
+| `examples/concurrent-duplicate.yaml` | `race-fixed` | `PASS` |
+| `examples/seeded-delays.yaml` | `race-fixed` | `PASS` |
+| `examples/reordered-events.yaml` | `race-fixed` | `PASS` |
+
+Run each example with `./faultline run <scenario>`. The concurrent duplicate example uses a demo-only rendezvous to make the check-then-act bug reproducible. It also requires observed client overlap and a dispatch window of at most 200 ms. An unmet condition makes the verdict `INCONCLUSIVE`.
 
 ## Exit codes
 

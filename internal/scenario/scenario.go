@@ -24,18 +24,22 @@ type Scenario struct {
 }
 
 type Request struct {
-	Method  yamlText  `yaml:"method"`
-	Path    yamlText  `yaml:"path"`
-	Headers Headers   `yaml:"headers"`
-	Body    *yamlText `yaml:"body"`
+	Method      yamlText   `yaml:"method"`
+	Path        yamlText   `yaml:"path"`
+	Headers     Headers    `yaml:"headers"`
+	Body        *yamlText  `yaml:"body"`
+	EventBodies []yamlText `yaml:"event_bodies"`
 }
 
 type Execution struct {
-	RequestCount    decimal  `yaml:"request_count"`
-	Concurrency     decimal  `yaml:"concurrency"`
-	InitialDelay    duration `yaml:"initial_delay"`
-	BetweenRequests duration `yaml:"between_requests"`
-	Limits          Limits   `yaml:"limits"`
+	RequestCount    decimal   `yaml:"request_count"`
+	Concurrency     decimal   `yaml:"concurrency"`
+	InitialDelay    duration  `yaml:"initial_delay"`
+	BetweenRequests duration  `yaml:"between_requests"`
+	Schedule        Schedule  `yaml:"schedule"`
+	RequireOverlap  bool      `yaml:"require_overlap"`
+	DispatchWindow  *duration `yaml:"dispatch_window"`
+	Limits          Limits    `yaml:"limits"`
 }
 
 type Limits struct {
@@ -145,6 +149,8 @@ const (
 	assertionList
 	assertionMapping
 	assertionEquals
+	executionMapping
+	requireOverlap
 )
 
 func checkNode(n *yaml.Node, depth int, location yamlLocation) error {
@@ -175,7 +181,10 @@ func checkNode(n *yaml.Node, depth int, location yamlLocation) error {
 			return fieldError{n.Line, "expected a plain YAML sequence"}
 		}
 	case yaml.ScalarNode:
-		if location != assertionEquals && n.Tag != "!!str" && n.Tag != "!!int" {
+		if location == requireOverlap && n.Tag != "!!bool" {
+			return fieldError{n.Line, "execution.require_overlap must be a boolean"}
+		}
+		if location != assertionEquals && location != requireOverlap && n.Tag != "!!str" && n.Tag != "!!int" {
 			return fieldError{n.Line, "expected a string or decimal integer"}
 		}
 	default:
@@ -185,6 +194,13 @@ func checkNode(n *yaml.Node, depth int, location yamlLocation) error {
 		next := ordinaryField
 		isValue := n.Kind == yaml.MappingNode && i%2 == 1
 		switch {
+		case depth == 0 && isValue && n.Content[i-1].Value == "execution":
+			next = executionMapping
+		case location == executionMapping && isValue && n.Content[i-1].Value == "require_overlap":
+			if child.Kind != yaml.ScalarNode {
+				return fieldError{child.Line, "execution.require_overlap must be a boolean"}
+			}
+			next = requireOverlap
 		case depth == 0 && isValue && n.Content[i-1].Value == "state_assertions":
 			next = assertionList
 		case location == assertionList && n.Kind == yaml.SequenceNode:

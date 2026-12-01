@@ -16,9 +16,13 @@ One YAML mapping is allowed per file, up to 256 KiB and 16 nesting levels below 
 | `request.path` | Required. Starts with a single slash and may contain a query. It must be possible to send the path and query verbatim. Use percent escapes where appropriate. Fragments and backslashes are rejected. |
 | `request.headers` | Optional mapping of HTTP header names to strings. Names must be unique case-insensitively. Host, framing, hop-by-hop, and proxy headers are reserved. |
 | `request.body` | Optional string, including an empty string. Use a block scalar or quote structured content. |
-| `execution.request_count` | Required, 1–1000. |
-| `execution.concurrency` | Required, `1` for sequential delivery. |
-| `execution.initial_delay`, `execution.between_requests` | Optional, 0–30s each, default 0s. Each delay before a scheduled request must be shorter than the overall timeout. |
+| `request.event_bodies` | Optional list of strings, mutually exclusive with `body`. It must have exactly `request_count` entries. |
+| `execution.request_count` | Required, 1–1000. Repeats `body` this many times or sends each listed body exactly once. |
+| `execution.concurrency` | Required, 1–32 and at most `request_count`. |
+| `execution.initial_delay`, `execution.between_requests` | Optional, 0–30s each, default 0s. The latter is a pause after each completed batch that has a successor. At width 1 it is the original between-request pause. |
+| `execution.schedule.order`, `execution.schedule.seed` | Order defaults to `listed`. `shuffle` requires at least two listed bodies. An unsigned decimal seed is required for shuffle or jitter and accepted only with at least one of them. |
+| `execution.schedule.delays`, `execution.schedule.max_jitter` | Optional and mutually exclusive. Explicit delays need exactly `request_count` entries in planned slot order. Jitter draws each delay from 0 through the specified positive bound, inclusive, at nanosecond resolution. Delays are at most 30s and shorter than the overall timeout. |
+| `execution.require_overlap`, `execution.dispatch_window` | Optional verification conditions. Require at least two workers and assertions. The dispatch window must be positive and at most the overall timeout. |
 | `execution.limits.request_timeout` | Required, greater than 0s and at most 30s. |
 | `execution.limits.overall_timeout` | Required, at least the request timeout and at most 5m. |
 | `execution.limits.max_response_bytes` | Required, 1–1,048,576. |
@@ -36,19 +40,23 @@ Execution revalidates the scenario and applies only the delivery or verification
 
 Loopback constrains Faultline's connections. The service receiving a request can still call external systems or modify external state.
 
-## Delivery and reporting
+## Planning, delivery, and reporting
 
-Each planned delivery repeats the configured method, request target, headers, and body, including any event ID. The HTTP serializer handles standard framing, header casing, and optional surrounding header whitespace. The engine waits for each response before applying the between-request delay. It performs no application retries and uses single-use HTTP/1.1 connections to avoid Go's automatic reuse retries. If a server commits an effect and the connection closes before a response, the effect is unknown. Faultline cannot guarantee exactly-once delivery.
+The planner assigns IDs from the original body-list positions or repetition numbers. It shuffles those IDs first when requested and then assigns delays to plan slots using a local seeded PRNG. Each batch contains consecutive plan slots up to the worker limit. Workers are ready before a shared barrier releases the batch. Per-slot delays start at that barrier. The next batch waits for its predecessor to finish and for the between-batch pause. A stable plan permits different dispatch, network arrival, and completion orders across runs.
+
+Each delivery uses the configured method, request target, headers, and selected body. It preserves any event ID in that body. The engine caps connections per host at the worker count and uses them once. It performs no application retries. A delivery error stops new scheduling and cancels and joins in-flight workers. Already attempted deliveries retain their observations. A server may have committed an effect before a connection failed. Exactly-once delivery is outside the protocol guarantee.
 
 An attempt begins when the engine submits a delivery to the transport. Headers count once the transport returns a final HTTP status. A completed response read also requires the body to finish within the configured byte limit. The transport caps response headers at 64 KiB and disables automatic decompression. Deliveries discard bodies. Verification temporarily holds its bounded JSON document. Both read at most one extra body byte to detect overflow. Summaries use monotonic timings and fixed error classifications.
 
-Delivery completes when every planned response is fully read within its limits, including 4xx and 5xx responses. The first delivery error ends execution as failed. Overall deadline expiry during delivery ends it as incomplete. Interrupt or caller cancellation during delivery ends it as canceled. The verification phase has a separate outcome.
+Rows stay in plan order and include planned IDs, batch-relative delays, and observed dispatch and completion ranks and monotonic offsets. An in-flight delivery spans the client transport attempt through response handling, including dial and local scheduling. Peak in-flight counts concurrent client intervals. Batch dispatch spread is the difference between first and last observed client dispatch within a batch, with zero for one attempt. The summary reports the maximum across batches. These measurements cannot establish overlap in the server.
+
+Delivery completes when every planned response is fully read within its limits, including 4xx and 5xx responses. A delivery error ends execution as failed. Overall deadline expiry during delivery ends it as incomplete. Interrupt or caller cancellation during delivery ends it as canceled. The verification phase has a separate outcome.
 
 Dry-run performs no DNS lookups or target connections. Dry-run and live summaries redact paths, queries, headers, payloads, assertion values, and verification evidence. Live summaries emit fixed error classifications in place of raw network errors.
 
 ## Verification
 
-After completed delivery, one same-origin GET retrieves evidence. A 2xx response is eligible for parsing as a single JSON document. Duplicate object keys at any depth, malformed JSON or Unicode, and nesting deeper than 128 levels are rejected.
+After completed delivery, one same-origin GET retrieves evidence. When configured, overlap requires peak client in-flight of at least two, and the dispatch window requires each batch's spread to fit the limit. If both conditions are configured, both must hold. An unmet condition skips the GET and yields `INCONCLUSIVE`. A 2xx verification response is eligible for parsing as a single JSON document. Duplicate object keys at any depth, malformed JSON or Unicode, and nesting deeper than 128 levels are rejected.
 
 Assertion paths use the string form of JSON Pointer. Use `""` for the root, `~1` for a literal slash, `~0` for a literal tilde, and zero-based array indexes without leading zeros. [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901.html)
 
@@ -58,7 +66,7 @@ The `equals` value may be a string, a JSON-syntax number, a boolean, or explicit
 | --- | --- |
 | `PASS` | Every assertion resolved and matched. |
 | `FAIL` | Every assertion resolved and at least one value mismatched. |
-| `INCONCLUSIVE` | Delivery was incomplete, evidence was unavailable or invalid, a path was missing, or verification was interrupted or timed out. Missing evidence takes precedence over mismatches. |
+| `INCONCLUSIVE` | Delivery was incomplete, a required concurrency condition was unmet, evidence was unavailable or invalid, a path was missing, or verification was interrupted or timed out. Missing evidence takes precedence over mismatches. |
 | `NOT_EVALUATED` | The scenario declared no assertions. |
 
 The verdict is scoped to the declared assertions. HTTP status alone cannot establish a business outcome. See the [exit code table](../README.md#exit-codes).
@@ -66,3 +74,5 @@ The verdict is scoped to the declared assertions. HTTP status alone cannot estab
 ## Demo backend
 
 `faultline demo` binds to IPv4 loopback. `POST /order-events` accepts a synthetic JSON event with a string `event_id`. Buggy mode creates an order on every valid delivery. Fixed mode stores up to 10,000 distinct IDs and returns 200 for repeats or 201 for new orders. Once capacity is reached it returns 503 for unseen IDs. `GET /state` returns the order and accepted delivery counts. State resets on restart. Ctrl+C closes the listener and allows up to two seconds for active requests to finish.
+
+The separate `race-buggy` mode splits the duplicate check and insert into two locked sections. `race-fixed` makes the operation atomic. Both deduplicate sequential deliveries. For a controlled concurrent pair, send `X-Faultline-Demo-Barrier: 2` on both requests for the same event ID. The rendezvous lets both buggy checks complete before either inserts. It holds at most one waiting arrival and releases it on a matching arrival, cancellation, or the one-second timeout. Omit the header for sequential delivery.

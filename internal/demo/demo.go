@@ -18,8 +18,10 @@ import (
 type Mode string
 
 const (
-	Buggy Mode = "buggy"
-	Fixed Mode = "fixed"
+	Buggy     Mode = "buggy"
+	Fixed     Mode = "fixed"
+	RaceBuggy Mode = "race-buggy"
+	RaceFixed Mode = "race-fixed"
 )
 
 const maxEventIDs = 10_000
@@ -29,6 +31,7 @@ type backend struct {
 	mode  Mode
 	seen  map[string]struct{}
 	state state
+	gate  pairGate
 }
 
 type state struct {
@@ -59,8 +62,28 @@ func (b *backend) deliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status := b.record(event.ID)
+	status := b.accept(r.Context(), event.ID, r.Header.Get("X-Faultline-Demo-Barrier") == "2")
 	w.WriteHeader(status)
+}
+
+func (b *backend) accept(ctx context.Context, id string, synchronize bool) int {
+	if b.mode == RaceBuggy {
+		b.mu.Lock()
+		_, duplicate := b.seen[id]
+		b.mu.Unlock()
+
+		if synchronize && !b.gate.wait(ctx, id) {
+			return http.StatusServiceUnavailable
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		// The earlier lookup can be stale even though both accesses use a lock.
+		return b.recordChecked(id, duplicate)
+	}
+	if b.mode == RaceFixed && synchronize && !b.gate.wait(ctx, id) {
+		return http.StatusServiceUnavailable
+	}
+	return b.record(id)
 }
 
 func (b *backend) record(id string) int {
@@ -73,11 +96,16 @@ func (b *backend) record(id string) int {
 		return http.StatusCreated
 	}
 	_, duplicate := b.seen[id]
+	return b.recordChecked(id, duplicate)
+}
+
+func (b *backend) recordChecked(id string, duplicate bool) int {
+	_, stored := b.seen[id]
 	switch {
 	case duplicate:
 		b.state.EventsReceived++
 		return http.StatusOK
-	case len(b.seen) >= maxEventIDs:
+	case !stored && len(b.seen) >= maxEventIDs:
 		return http.StatusServiceUnavailable
 	default:
 		b.seen[id] = struct{}{}

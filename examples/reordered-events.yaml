@@ -1,0 +1,26 @@
+version: 1
+target: http://127.0.0.1:8083
+request:
+  method: POST
+  path: /order-events
+  headers:
+    Content-Type: application/json
+  event_bodies:
+    - '{"event_id":"reordered-order-1"}'
+    - '{"event_id":"reordered-order-2"}'
+    - '{"event_id":"reordered-order-3"}'
+execution:
+  request_count: 3
+  concurrency: 1
+  schedule:
+    order: shuffle
+    seed: 42
+  limits:
+    request_timeout: 2s
+    overall_timeout: 5s
+    max_response_bytes: 4096
+verification:
+  path: /state
+state_assertions:
+  - {path: /orders, equals: 3}
+  - {path: /events_received, equals: 3}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -252,5 +253,48 @@ func TestVerificationExitCodes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestScheduledOutputRedactsBodies(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	path := scenarioFile(t, server.URL, false)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := strings.NewReplacer(
+		`  body: '{"private-body-key":"private-body-value"}'`,
+		`  event_bodies: [private-first-event, private-second-event]`,
+		"  concurrency: 1\n", "  concurrency: 2\n  schedule: {order: shuffle, seed: 42}\n",
+	).Replace(string(raw))
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		flags    []string
+		want     []string
+		requests int32
+	}{
+		{[]string{"--dry-run"}, []string{"2 event bodies (values redacted)"}, 0},
+		{nil, []string{"#1 id=", "batch=1 planned_delay=0s", "dispatch_offset=", "completion_offset=", "Attempted: 2"}, 2},
+	} {
+		var out, stderr bytes.Buffer
+		if code := Run(append([]string{"run", path}, tt.flags...), &out, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("exit %d, stderr %q", code, stderr.String())
+		}
+		if requests.Load() != tt.requests || strings.Contains(out.String(), "private-") {
+			t.Fatal("incorrect request count or disclosure of private values")
+		}
+		for _, want := range append(tt.want, "Schedule seed: 42") {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("output is missing %q", want)
+			}
+		}
 	}
 }

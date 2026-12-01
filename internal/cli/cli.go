@@ -13,13 +13,13 @@ import (
 
 const version = "0.1.0-dev"
 
-const help = `Faultline runs sequential HTTP scenarios against literal loopback targets.
+const help = `Faultline runs bounded HTTP scenarios against literal loopback targets.
 
 Usage:
   faultline help
   faultline version
   faultline run <scenario> [--dry-run]
-  faultline demo [--mode buggy|fixed] [--port PORT]
+  faultline demo [--mode buggy|fixed|race-buggy|race-fixed] [--port PORT]
 
 Use faultline run --help for command details.
 `
@@ -27,7 +27,7 @@ Use faultline run --help for command details.
 const runHelp = `Usage:
   faultline run <scenario> [--dry-run]
 
-Deliver a versioned YAML scenario sequentially and verify any declared state assertions.
+Deliver a versioned YAML scenario and verify any declared state assertions.
 Use --dry-run to print a redacted preview without connecting.
 `
 
@@ -143,9 +143,24 @@ func summary(result execute.Result) string {
 		}
 	}
 	fmt.Fprintf(&out, "Planned: %d | Attempted: %d | Response headers received: %d | Completed response reads: %d\n",
-		result.Planned, len(result.Deliveries), headers, reads)
-	for _, delivery := range result.Deliveries {
-		fmt.Fprintf(&out, "#%d elapsed=%s duration=%s", delivery.Sequence, delivery.Elapsed, delivery.Duration)
+		len(result.Plan.Entries), len(result.Deliveries), headers, reads)
+	fmt.Fprintf(&out, "Concurrency: %d | Peak client in-flight: %d | Max batch dispatch spread: %s\n",
+		result.Plan.Concurrency, result.PeakInFlight, result.MaxBatchDispatchSpread)
+	fmt.Fprintf(&out, "Initial delay: %s | Between batches: %s\n", result.Plan.InitialDelay, result.Plan.BetweenBatches)
+	if result.Plan.Seed != nil {
+		fmt.Fprintf(&out, "Schedule seed: %d\n", *result.Plan.Seed)
+	}
+	attempt := 0
+	for _, entry := range result.Plan.Entries {
+		fmt.Fprintf(&out, "#%d id=%d batch=%d planned_delay=%s", entry.Sequence, entry.ID, entry.Batch, entry.Delay)
+		if attempt == len(result.Deliveries) || result.Deliveries[attempt].Sequence != entry.Sequence {
+			fmt.Fprintln(&out, " status=not_attempted")
+			continue
+		}
+		delivery := result.Deliveries[attempt]
+		attempt++
+		fmt.Fprintf(&out, " dispatch=%d dispatch_offset=%s completion=%d completion_offset=%s duration=%s",
+			delivery.DispatchOrder, delivery.Elapsed, delivery.CompletionOrder, delivery.CompletionOffset, delivery.Duration)
 		if delivery.Status == 0 {
 			fmt.Fprint(&out, " status=unconfirmed")
 		} else {
@@ -190,12 +205,16 @@ func preview(s scenario.Scenario) string {
 	if s.Request.Body != nil {
 		body = "[redacted]"
 	}
+	if s.Request.EventBodies != nil {
+		body = fmt.Sprintf("%d event bodies (values redacted)", len(s.Request.EventBodies))
+	}
 	verification := "none"
 	if s.Verification != nil {
 		verification = "GET (path, query, and headers redacted)"
 	}
 	e := s.Execution
-	return fmt.Sprintf(`Dry run (no requests sent)
+	var out strings.Builder
+	fmt.Fprintf(&out, `Dry run (no requests sent)
 Scenario version: %d
 Target: %s
 Method: %s
@@ -215,4 +234,8 @@ State assertions declared: %d
 `, s.Version, s.Target, s.Request.Method, query, len(s.Request.Headers), body,
 		e.RequestCount, e.Concurrency, e.InitialDelay, e.BetweenRequests,
 		e.Limits.RequestTimeout, e.Limits.OverallTimeout, e.Limits.MaxResponseBytes, verification, len(s.StateAssertions))
+	if e.Schedule.Seed != nil {
+		fmt.Fprintf(&out, "Schedule seed: %d\n", *e.Schedule.Seed)
+	}
+	return out.String()
 }
