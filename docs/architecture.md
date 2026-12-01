@@ -74,6 +74,14 @@ Handled cancellation takes precedence and exits 130. Delivery failure or incompl
 
 See the [report and replay contract](reporting.md) and [exit code table](../README.md#exit-codes).
 
+## Local report inspector
+
+`internal/ui` embeds its HTML, CSS, and JavaScript in the binary. It binds to literal IPv4 loopback and accepts the exact Host printed by the CLI. The server rejects foreign browser origins and sends no CORS headers. Its CSP permits same-origin assets and validation requests and blocks framing and inline scripts. Static paths are exact and have no filesystem mapping.
+
+The browser reads an optional startup report that the CLI validated once. File selection and drag-and-drop send JSON to a same-origin validation endpoint. The endpoint uses the same 2 MiB report reader and validator as replay, limits concurrent validations, and returns validated JSON or a fixed error. The listener has header, read, write, and idle timeouts. No endpoint accepts a filename, executes a scenario, or writes a report. The page renders report strings as text and derives its views from the validated JSON.
+
+The timeline draws observed transport intervals from the report's monotonic offsets. Chart positions are proportional and very short intervals receive a visible marker. The inspector keeps exact timings in interval details and raw JSON. Planned batch delays appear separately. The page holds the selected report in memory and makes no external requests.
+
 ## Demo backend
 
 `faultline demo` binds to IPv4 loopback. `POST /order-events` accepts a synthetic JSON event with a string `event_id`. Buggy mode creates an order on every valid delivery. Fixed mode stores up to 10,000 distinct IDs and returns 200 for repeats or 201 for new orders. Once capacity is reached it returns 503 for unseen IDs. `GET /state` returns the order and accepted delivery counts. State resets on restart. Ctrl+C closes the listener and allows up to two seconds for active requests to finish.

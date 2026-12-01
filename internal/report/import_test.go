@@ -75,7 +75,7 @@ execution:
 		}
 	}
 	path := filepath.Join(t.TempDir(), "oversized")
-	if err := os.WriteFile(path, append(data, []byte(strings.Repeat(" ", maxReportBytes))...), 0o600); err != nil {
+	if err := os.WriteFile(path, append(data, []byte(strings.Repeat(" ", MaxBytes))...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(ctx, path); err == nil {

@@ -15,7 +15,11 @@ import (
 	"github.com/orivstelq/faultline/internal/localfile"
 )
 
-const maxReportBytes = 2 * 1024 * 1024
+// MaxBytes is the maximum size of an imported JSON report.
+const MaxBytes = 2 * 1024 * 1024
+
+var ErrTooLarge = errors.New("report exceeds the size limit")
+var ErrIncompatible = errors.New("incompatible replay report version")
 
 var errInvalid = errors.New("invalid replay report")
 
@@ -25,8 +29,20 @@ func Load(ctx context.Context, path string) (Report, error) {
 		return Report{}, errors.New("could not open replay report as a regular file")
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxReportBytes+1))
-	if err != nil || len(data) > maxReportBytes {
+	r, err := Read(ctx, f)
+	if errors.Is(err, ErrTooLarge) {
+		return Report{}, errInvalid
+	}
+	return r, err
+}
+
+// Read validates a report from a bounded stream using the replay contract.
+func Read(ctx context.Context, source io.Reader) (Report, error) {
+	data, err := io.ReadAll(io.LimitReader(source, MaxBytes+1))
+	if len(data) > MaxBytes {
+		return Report{}, ErrTooLarge
+	}
+	if err != nil {
 		return Report{}, errInvalid
 	}
 	return decode(ctx, data)
@@ -35,11 +51,11 @@ func Load(ctx context.Context, path string) (Report, error) {
 func decode(ctx context.Context, data []byte) (Report, error) {
 	raw, ok := jsondoc.Parse(ctx, data, 8)
 	var r Report
-	if !ok || json.Unmarshal(data, &r) != nil {
+	if !ok || json.Unmarshal(data, &r) != nil || r.SchemaVersion < 1 || r.PlannerVersion < 1 {
 		return Report{}, errInvalid
 	}
 	if r.SchemaVersion != SchemaVersion || r.PlannerVersion != execute.PlannerVersion {
-		return Report{}, errors.New("incompatible replay report version")
+		return Report{}, ErrIncompatible
 	}
 	// Round-trip the typed shape to enforce exact field names, required fields,
 	// types and canonical integers independently of input key order.
