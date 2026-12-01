@@ -81,9 +81,9 @@ func TestVerificationOutcomes(t *testing.T) {
 			result := run(t, context.Background(), s)
 			want := VerificationResult{
 				Verdict: tt.verdict, Reason: tt.reason, Response: Response{Status: tt.status, ReadComplete: tt.read},
-				Matched: tt.matched, Mismatched: tt.mismatched, Missing: tt.missing,
 			}
-			if result.Outcome != Completed || result.Verification != want || gets.Load() != 1 {
+			if result.Outcome != Completed || result.Verification.Verdict != want.Verdict || result.Verification.Reason != want.Reason || result.Verification.Response != want.Response ||
+				result.Verification.Counts() != (AssertionCounts{tt.matched, tt.mismatched, tt.missing, len(s.StateAssertions) - tt.matched - tt.mismatched - tt.missing}) || gets.Load() != 1 {
 				t.Fatalf("got execution %s, verification %+v and %d GETs, want %+v and 1 GET", result.Outcome, result.Verification, gets.Load(), want)
 			}
 		})
@@ -100,7 +100,7 @@ func TestVerificationSkippedAfterDeliveryError(t *testing.T) {
 	defer server.Close()
 	result := run(t, context.Background(), verificationScenario(t, server.URL, "  - {path: /x, equals: true}\n"))
 	requireResult(t, result, Failed, "response_body_limit", 1, http.StatusOK)
-	if result.Deliveries[0].ReadComplete || result.Verification != (VerificationResult{Verdict: Inconclusive, Reason: "delivery_incomplete"}) {
+	if result.Deliveries[0].ReadComplete || result.Verification.Verdict != Inconclusive || result.Verification.Reason != "delivery_incomplete" || result.Verification.Counts().NotEvaluated != 1 {
 		t.Fatalf("unexpected incomplete delivery result %+v", result)
 	}
 }

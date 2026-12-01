@@ -7,35 +7,35 @@ import (
 	"io"
 	"strings"
 
-	"github.com/orivstelq/faultline/internal/execute"
+	"github.com/orivstelq/faultline/internal/report"
 	"github.com/orivstelq/faultline/internal/scenario"
 )
 
-const version = "0.1.0-dev"
+const version = report.FaultlineVersion
 
 const help = `Faultline runs bounded HTTP scenarios against literal loopback targets.
 
 Usage:
   faultline help
   faultline version
-  faultline run <scenario> [--dry-run]
+  faultline run <scenario> [--dry-run] [--format text|json] [--report FILE]
+  faultline plan <scenario> [--format text|json] [--report FILE]
+  faultline replay <scenario> --from REPORT [--format text|json] [--report FILE]
   faultline demo [--mode buggy|fixed|race-buggy|race-fixed] [--port PORT]
 
 Use faultline run --help for command details.
 `
 
 const runHelp = `Usage:
-  faultline run <scenario> [--dry-run]
+  faultline run <scenario> [--dry-run] [--format text|json] [--report FILE]
 
 Deliver a versioned YAML scenario and verify any declared state assertions.
 Use --dry-run to print a redacted preview without connecting.
 `
 
 const (
-	exitFailure  = 1
-	exitUsage    = 2
-	exitMismatch = 3
-	exitCanceled = 130
+	exitFailure = 1
+	exitUsage   = 2
 )
 
 // Run writes command output to stdout and diagnostics to stderr.
@@ -53,8 +53,10 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		if len(args) == 1 {
 			return write(stdout, stderr, help)
 		}
-		if len(args) == 2 && args[0] == "help" && args[1] == "run" {
-			return write(stdout, stderr, runHelp)
+		if len(args) == 2 && args[0] == "help" {
+			if usage := scenarioHelp(args[1]); usage != "" {
+				return write(stdout, stderr, usage)
+			}
 		}
 		if len(args) == 2 && args[0] == "help" && args[1] == "demo" {
 			return write(stdout, stderr, demoHelp)
@@ -63,8 +65,8 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		if len(args) == 1 {
 			return write(stdout, stderr, "faultline "+version+"\n")
 		}
-	case "run":
-		return run(ctx, args[1:], stdout, stderr)
+	case "run", "plan", "replay":
+		return runScenario(ctx, args[0], args[1:], stdout, stderr)
 	case "demo":
 		return runDemo(ctx, args[1:], stdout, stderr)
 	}
@@ -72,101 +74,40 @@ func RunContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	return exitUsage
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		return write(stdout, stderr, runHelp)
-	}
-
-	var path string
-	var dryRun bool
-	for _, arg := range args {
-		switch {
-		case arg == "--dry-run" && !dryRun:
-			dryRun = true
-		case arg != "" && !strings.HasPrefix(arg, "-") && path == "":
-			path = arg
-		default:
-			fmt.Fprint(stderr, runHelp)
-			return exitUsage
-		}
-	}
-	if path == "" {
-		fmt.Fprint(stderr, runHelp)
-		return exitUsage
-	}
-	s, err := scenario.Load(path)
-	if err != nil {
-		fmt.Fprintln(stderr, "faultline:", err)
-		return exitFailure
-	}
-	if dryRun {
-		return write(stdout, stderr, preview(s))
-	}
-	result, err := execute.Run(ctx, s)
-	if err != nil {
-		fmt.Fprintln(stderr, "faultline:", err)
-		return exitFailure
-	}
-	if code := write(stdout, stderr, summary(result)); code != 0 {
-		return code
-	}
-	switch {
-	case result.Outcome == execute.Canceled || result.Verification.Reason == "canceled":
-		return exitCanceled
-	case result.Outcome != execute.Completed:
-		return exitFailure
-	}
-	switch result.Verification.Verdict {
-	case execute.Pass, execute.NotEvaluated:
-		return 0
-	case execute.Fail:
-		return exitMismatch
-	default:
-		return exitFailure
-	}
-}
-
-func summary(result execute.Result) string {
+func summary(result report.Report) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Execution: %s", result.Outcome)
 	if result.Reason != "" {
 		fmt.Fprintf(&out, " (%s)", result.Reason)
 	}
 	fmt.Fprintln(&out)
-	headers, reads := 0, 0
-	for _, delivery := range result.Deliveries {
-		if delivery.Status != 0 {
-			headers++
-		}
-		if delivery.ReadComplete {
-			reads++
-		}
-	}
+	counts := result.Counts
 	fmt.Fprintf(&out, "Planned: %d | Attempted: %d | Response headers received: %d | Completed response reads: %d\n",
-		len(result.Plan.Entries), len(result.Deliveries), headers, reads)
+		counts.Planned, counts.Attempted, counts.HeadersReceived, counts.ReadsCompleted)
 	fmt.Fprintf(&out, "Concurrency: %d | Peak client in-flight: %d | Max batch dispatch spread: %s\n",
 		result.Plan.Concurrency, result.PeakInFlight, result.MaxBatchDispatchSpread)
 	fmt.Fprintf(&out, "Initial delay: %s | Between batches: %s\n", result.Plan.InitialDelay, result.Plan.BetweenBatches)
 	if result.Plan.Seed != nil {
-		fmt.Fprintf(&out, "Schedule seed: %d\n", *result.Plan.Seed)
+		fmt.Fprintf(&out, "Schedule seed: %s\n", *result.Plan.Seed)
 	}
-	attempt := 0
-	for _, entry := range result.Plan.Entries {
+	for i, entry := range result.Plan.Entries {
+		delivery := result.Deliveries[i]
 		fmt.Fprintf(&out, "#%d id=%d batch=%d planned_delay=%s", entry.Sequence, entry.ID, entry.Batch, entry.Delay)
-		if attempt == len(result.Deliveries) || result.Deliveries[attempt].Sequence != entry.Sequence {
+		if !delivery.Attempted {
 			fmt.Fprintln(&out, " status=not_attempted")
 			continue
 		}
-		delivery := result.Deliveries[attempt]
-		attempt++
 		fmt.Fprintf(&out, " dispatch=%d dispatch_offset=%s completion=%d completion_offset=%s duration=%s",
-			delivery.DispatchOrder, delivery.Elapsed, delivery.CompletionOrder, delivery.CompletionOffset, delivery.Duration)
+			delivery.DispatchOrder, delivery.DispatchOffset, delivery.CompletionOrder, delivery.CompletionOffset, delivery.Duration)
 		if delivery.Status == 0 {
 			fmt.Fprint(&out, " status=unconfirmed")
 		} else {
 			fmt.Fprintf(&out, " status=%d", delivery.Status)
 		}
 		fmt.Fprintf(&out, " read_complete=%t", delivery.ReadComplete)
+		if delivery.StatusCheck != "not_evaluated" {
+			fmt.Fprintf(&out, " status_check=%s", delivery.StatusCheck)
+		}
 		if delivery.Error != "" {
 			fmt.Fprintf(&out, " error=%s", delivery.Error)
 		}
@@ -181,15 +122,15 @@ func summary(result execute.Result) string {
 	if verification.Status != 0 {
 		fmt.Fprintf(&out, "Verification response: status=%d read_complete=%t\n", verification.Status, verification.ReadComplete)
 	}
-	if verification.Matched+verification.Mismatched+verification.Missing > 0 {
+	if counts.Assertions.Matched+counts.Assertions.Mismatched+counts.Assertions.Missing > 0 {
 		fmt.Fprintf(&out, "Assertions matched: %d | Mismatched: %d | Missing: %d\n",
-			verification.Matched, verification.Mismatched, verification.Missing)
+			counts.Assertions.Matched, counts.Assertions.Mismatched, counts.Assertions.Missing)
 	}
 	return out.String()
 }
 
 func write(stdout, stderr io.Writer, output string) int {
-	if _, err := io.WriteString(stdout, output); err != nil {
+	if n, err := io.WriteString(stdout, output); err != nil || n != len(output) {
 		fmt.Fprintln(stderr, "faultline: could not write output")
 		return exitFailure
 	}

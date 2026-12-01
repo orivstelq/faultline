@@ -30,6 +30,20 @@ func (s Scenario) Validate() error {
 	if err := validateHeaders("request.headers", s.Request.Headers); err != nil {
 		return err
 	}
+	if s.Request.ExpectedStatuses != nil && len(s.Request.ExpectedStatuses) == 0 {
+		return errors.New("request.expected_statuses must be nonempty when specified")
+	}
+	statuses := make(map[decimal]bool)
+	for _, status := range s.Request.ExpectedStatuses {
+		if status < 200 || status > 599 || statuses[status] {
+			return errors.New("request.expected_statuses must contain unique HTTP statuses from 200 through 599")
+		}
+		switch status {
+		case 300, 301, 302, 303, 305, 307, 308:
+			return errors.New("request.expected_statuses cannot include rejected redirects")
+		}
+		statuses[status] = true
+	}
 	if err := s.Execution.validate(); err != nil {
 		return err
 	}

@@ -7,6 +7,16 @@ import (
 	"github.com/orivstelq/faultline/internal/scenario"
 )
 
+const PlannerVersion = 1
+
+// BuildPlan validates the scenario and computes its schedule without I/O.
+func BuildPlan(s scenario.Scenario) (Plan, error) {
+	if err := s.Validate(); err != nil {
+		return Plan{}, err
+	}
+	return makePlan(s.Execution), nil
+}
+
 // Plan contains scheduling metadata only. Each ID is the original, one-based
 // body-list position or repetition number, even after a shuffle.
 type Plan struct {

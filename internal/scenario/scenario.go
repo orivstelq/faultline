@@ -24,11 +24,12 @@ type Scenario struct {
 }
 
 type Request struct {
-	Method      yamlText   `yaml:"method"`
-	Path        yamlText   `yaml:"path"`
-	Headers     Headers    `yaml:"headers"`
-	Body        *yamlText  `yaml:"body"`
-	EventBodies []yamlText `yaml:"event_bodies"`
+	ExpectedStatuses []decimal  `yaml:"expected_statuses"`
+	Method           yamlText   `yaml:"method"`
+	Path             yamlText   `yaml:"path"`
+	Headers          Headers    `yaml:"headers"`
+	Body             *yamlText  `yaml:"body"`
+	EventBodies      []yamlText `yaml:"event_bodies"`
 }
 
 type Execution struct {

@@ -23,14 +23,45 @@ type VerificationResult struct {
 	Verdict Verdict
 	Reason  string
 	Response
-	Matched, Mismatched, Missing int
+	Assertions []AssertionOutcome
+}
+
+type AssertionOutcome string
+
+const (
+	Matched  AssertionOutcome = "matched"
+	Mismatch AssertionOutcome = "mismatch"
+	Missing  AssertionOutcome = "missing"
+)
+
+type AssertionCounts struct {
+	Matched      int `json:"matched"`
+	Mismatched   int `json:"mismatch"`
+	Missing      int `json:"missing"`
+	NotEvaluated int `json:"not_evaluated"`
+}
+
+func (v VerificationResult) Counts() (counts AssertionCounts) {
+	for _, outcome := range v.Assertions {
+		switch outcome {
+		case Matched:
+			counts.Matched++
+		case Mismatch:
+			counts.Mismatched++
+		case Missing:
+			counts.Missing++
+		default:
+			counts.NotEvaluated++
+		}
+	}
+	return counts
 }
 
 func verify(parent, runCtx context.Context, transport *http.Transport, origin url.URL, s scenario.Scenario) VerificationResult {
 	ctx, cancel := context.WithTimeout(runCtx, time.Duration(s.Execution.Limits.RequestTimeout))
 	defer cancel()
 
-	result := VerificationResult{Verdict: Inconclusive}
+	result := VerificationResult{Verdict: Inconclusive, Assertions: make([]AssertionOutcome, len(s.StateAssertions))}
 	if result.Reason = verificationTimeout(parent, runCtx, ctx); result.Reason != "" {
 		return result
 	}
@@ -53,7 +84,7 @@ func verify(parent, runCtx context.Context, transport *http.Transport, origin ur
 
 	document, valid := parseEvidence(ctx, evidence.Bytes())
 	if valid {
-		for _, assertion := range s.StateAssertions {
+		for i, assertion := range s.StateAssertions {
 			if ctx.Err() != nil {
 				break
 			}
@@ -61,23 +92,24 @@ func verify(parent, runCtx context.Context, transport *http.Transport, origin ur
 			actual, found := resolvePointer(document, tokens)
 			switch {
 			case !found:
-				result.Missing++
+				result.Assertions[i] = Missing
 			case scalarEqual(assertion.Equals, actual):
-				result.Matched++
+				result.Assertions[i] = Matched
 			default:
-				result.Mismatched++
+				result.Assertions[i] = Mismatch
 			}
 		}
 	}
 	if result.Reason = verificationTimeout(parent, runCtx, ctx); result.Reason != "" {
 		return result
 	}
+	counts := result.Counts()
 	switch {
 	case !valid:
 		result.Reason = "invalid_json"
-	case result.Missing > 0:
+	case counts.Missing > 0:
 		result.Reason = "missing_evidence"
-	case result.Mismatched > 0:
+	case counts.Mismatched > 0:
 		result.Verdict = Fail
 	default:
 		result.Verdict = Pass
