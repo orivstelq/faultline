@@ -143,7 +143,7 @@ func runScenario(ctx context.Context, command string, args []string, stdout, std
 	case options.format == "json":
 		display = string(payload)
 	case options.dryRun:
-		display = preview(s)
+		display = preview(s, r)
 	default:
 		display = summary(r)
 	}

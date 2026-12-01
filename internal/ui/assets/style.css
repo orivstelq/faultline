@@ -192,7 +192,9 @@ tbody .unattempted { color: var(--muted); }
 .trace-mark svg { display: block; width: 100%; height: 16px; }
 .trace-mark .grid { stroke: var(--border); fill: none; }
 .trace-mark .interval { stroke: currentColor; stroke-width: 5; }
-.trace-mark .point { stroke-width: 2; }
+.trace-mark .point { display: none; stroke-width: 2; }
+.trace-mark.subpixel .interval:not(.point) { display: none; }
+.trace-mark.subpixel .point { display: block; }
 .trace-mark[data-tone="bad"] { color: var(--bad); }
 .trace-mark[aria-pressed="true"] .interval:not(.point) { stroke-width: 7; }
 
@@ -203,7 +205,7 @@ tbody .unattempted { color: var(--muted); }
   overflow-wrap: anywhere;
 }
 
-#interval, .assertion-pages { border-top: 1px solid var(--border); }
+#interval, #trace-scroll-hint, .assertion-pages { border-top: 1px solid var(--border); }
 #plan-meta, #assertion-summary { border-bottom: 1px solid var(--border); }
 .assertion-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .assertion-pages > span { margin-inline-end: 4px; }

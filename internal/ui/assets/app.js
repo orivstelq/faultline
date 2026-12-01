@@ -143,9 +143,12 @@ function traceMark(d, end) {
   const x = (ns) => end === 0n ? 4 : 4 + Number(BigInt(ns) * 992000n / end) / 1000;
   const start = x(d.dispatch_offset_ns);
   const finish = x(d.completion_offset_ns);
-  plot.append(start === finish
-    ? line({x1: start, x2: start, y1: 4, y2: 12, class: "interval point"})
-    : line({x1: start, x2: finish, y1: 8, y2: 8, class: "interval"}));
+  const midpoint = (start + finish) / 2;
+  mark.dataset.span = end === 0n ? 0 : Number(d.duration_ns) / Number(end) * .992;
+  plot.append(
+    line({x1: start, x2: finish, y1: 8, y2: 8, class: "interval"}),
+    line({x1: midpoint, x2: midpoint, y1: 4, y2: 12, class: "interval point"}),
+  );
   mark.append(plot);
   return mark;
 }
@@ -200,6 +203,26 @@ function renderDeliveries(report) {
   if (marks.length) selectInterval(marks[0]);
   else byID("interval").textContent = "No observed client timing.";
 }
+
+const traceScroll = document.querySelector(".trace-scroll");
+const traceHint = byID("trace-scroll-hint");
+function updateTrace() {
+  if (!traceScroll.clientWidth) return;
+  const overflow = traceScroll.scrollWidth > traceScroll.clientWidth;
+  traceHint.hidden = !overflow;
+  if (overflow) traceScroll.setAttribute("aria-describedby", traceHint.id);
+  else traceScroll.removeAttribute("aria-describedby");
+
+  const width = traceScroll.querySelector(".trace-mark svg")?.getBoundingClientRect().width;
+  if (!width) return;
+  for (const mark of traceScroll.querySelectorAll(".trace-mark")) {
+    mark.classList.toggle("subpixel", Number(mark.dataset.span) * width < 1);
+  }
+}
+
+const traceResize = new ResizeObserver(updateTrace);
+traceResize.observe(traceScroll);
+traceResize.observe(traceScroll.querySelector("table"));
 
 const ASSERTION_PAGE_SIZE = 100;
 let assertionPage = 0;
@@ -283,6 +306,7 @@ function showReport(text, filename) {
   renderPlan(report);
   byID("report").hidden = false;
   byID("empty").hidden = true;
+  updateTrace();
 }
 
 function notice(message, kind = "error") {

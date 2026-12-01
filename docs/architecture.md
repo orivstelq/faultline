@@ -80,7 +80,7 @@ See the [report and replay contract](reporting.md) and [exit code table](../READ
 
 The browser reads an optional startup report that the CLI validated once. File selection and drag-and-drop send JSON to a same-origin validation endpoint. The endpoint uses the same 2 MiB report reader and validator as replay, limits concurrent validations, and returns validated JSON or a fixed error. The listener has header, read, write, and idle timeouts. No endpoint accepts a filename, executes a scenario, or writes a report. The page renders report strings as text and derives its views from the validated JSON.
 
-The timeline draws observed transport intervals from the report's monotonic offsets. Chart positions are proportional. A dot marks an interval too short to draw to scale. The inspector keeps exact timings in interval details and raw JSON. Planned batch delays appear separately. The page holds the selected report in memory and makes no external requests.
+The trace table plots observed client intervals from the report's monotonic offsets. A point marks an interval narrower than one CSS pixel, including zero-duration intervals. The table shows a scroll hint when columns overflow. Exact timings remain in interval details and raw JSON. Planned batch delays appear separately. The page holds the selected report in memory and makes no external requests.
 
 ## Demo backend
 
