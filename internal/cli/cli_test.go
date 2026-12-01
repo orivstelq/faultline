@@ -77,8 +77,8 @@ func TestCLI(t *testing.T) {
 		{"demo help", []string{"demo", "--help"}, 0, "Serve the synthetic order backend", ""},
 		{"demo invalid mode", []string{"demo", "--mode", "private-mode"}, 2, "", "Usage:"},
 		{"demo invalid port", []string{"demo", "--port", "65536"}, 2, "", "Usage:"},
-		{"valid dry run", []string{"run", path, "--dry-run"}, 0, "Dry run (no requests sent)", ""},
-		{"flag before path", []string{"run", "--dry-run", path}, 0, "Dry run (no requests sent)", ""},
+		{"valid dry run", []string{"run", path, "--dry-run"}, 0, "outcome=planned exit_code=0", ""},
+		{"flag before path", []string{"run", "--dry-run", path}, 0, "outcome=planned exit_code=0", ""},
 		{"unsafe target", []string{"run", unsafePath, "--dry-run"}, 1, "", "literal loopback IP"},
 		{"unsafe target during execution", []string{"run", unsafePath}, 1, "", "literal loopback IP"},
 		{"missing file", []string{"run", missingPath, "--dry-run"}, 1, "", "could not open scenario file"},
@@ -119,16 +119,15 @@ func TestDryRunRedactsWithoutConnecting(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
 	for _, want := range []string{
-		"Target: " + target, "Method: POST", "Path: [redacted]", "Query: [redacted]",
-		"Headers: 3 (names and values redacted)", "Body: [redacted]", "Requests: 2",
-		"Concurrency: 1", "Request timeout: 1s", "State assertions declared: 1",
-		"Verification: GET (path, query, and headers redacted)",
+		"method=POST headers=3 query=redacted body=redacted", "planned=2 attempted=0",
+		"concurrency=1 seed=-", "request_timeout_ns=1000000000",
+		"verdict=NOT_EVALUATED configured=true assertions=1",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("preview missing %q", want)
 		}
 	}
-	for _, secret := range []string{"private-", "Authorization", "Bearer", "Cookie", "Private-Header-Name"} {
+	for _, secret := range []string{target, "private-", "Authorization", "Bearer", "Cookie", "Private-Header-Name"} {
 		if strings.Contains(out.String(), secret) {
 			t.Errorf("preview leaked %q", secret)
 		}
@@ -149,21 +148,21 @@ func TestDryRunRedactsWithoutConnecting(t *testing.T) {
 
 func TestExecutionOutput(t *testing.T) {
 	tests := []struct {
-		name, outcome, counts, detail string
-		code                          int
-		handler                       http.HandlerFunc
+		name, outcome, counts, status, read, errorCode string
+		code                                           int
+		handler                                        http.HandlerFunc
 	}{
-		{"success", "completed", "Attempted: 2 | Response headers received: 2", "status=201", 0,
+		{"success", "completed", "attempted=2 headers_received=2", "201", "true", "-", 0,
 			func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Private-Response-Header", "private-response-header-value")
 				w.WriteHeader(http.StatusCreated)
 				fmt.Fprint(w, "private-response-body")
 			}},
-		{"response body limit", "failed", "Attempted: 1 | Response headers received: 1", "status=200 read_complete=false error=response_body_limit", 1,
+		{"response body limit", "failed", "attempted=1 headers_received=1", "200", "false", "response_body_limit", 1,
 			func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprint(w, "private-response-body"+strings.Repeat("x", 512))
 			}},
-		{"raw error", "failed", "Attempted: 1 | Response headers received: 0", "status=unconfirmed read_complete=false error=transport_error", 1,
+		{"raw error", "failed", "attempted=1 headers_received=0", "-", "false", "transport_error", 1,
 			func(w http.ResponseWriter, _ *http.Request) {
 				conn, rw, err := w.(http.Hijacker).Hijack()
 				if err != nil {
@@ -173,7 +172,7 @@ func TestExecutionOutput(t *testing.T) {
 				fmt.Fprint(rw, "HTTP/1.1 private-status\r\n\r\n")
 				_ = rw.Flush()
 			}},
-		{"canceled", "canceled", "Attempted: 0 | Response headers received: 0", "(canceled)", 130,
+		{"canceled", "canceled", "attempted=0 headers_received=0", "-", "-", "-", 130,
 			func(http.ResponseWriter, *http.Request) { t.Error("canceled run reached the target") }},
 	}
 	for _, tt := range tests {
@@ -190,10 +189,17 @@ func TestExecutionOutput(t *testing.T) {
 			if code != tt.code || errOut.Len() != 0 {
 				t.Fatalf("exit %d, stderr %q", code, errOut.String())
 			}
-			for _, want := range []string{"Execution: " + tt.outcome, tt.counts, tt.detail, "Verification: NOT_EVALUATED"} {
+			for _, want := range []string{"outcome=" + tt.outcome, tt.counts, "verdict=NOT_EVALUATED", fmt.Sprintf("exit_code=%d", tt.code)} {
 				if !strings.Contains(out.String(), want) {
 					t.Errorf("summary did not contain %q: %s", want, out.String())
 				}
+			}
+			_, table, _ := strings.Cut(out.String(), "\n\n")
+			_, data, _ := strings.Cut(table, "\n")
+			first, _, _ := strings.Cut(data, "\n")
+			fields := strings.Fields(first)
+			if len(fields) != 13 || fields[9] != tt.status || fields[10] != tt.read || fields[12] != tt.errorCode {
+				t.Errorf("unexpected delivery status row %q", first)
 			}
 			for _, hidden := range []string{"private-", "Private-Response-Header", "Authorization", "Cookie", "verified"} {
 				if strings.Contains(out.String(), hidden) {
@@ -212,10 +218,10 @@ func TestVerificationExitCodes(t *testing.T) {
 	}{
 		{"match", `{"private-assertion-key":"private-assertion-value"}`, "completed", "PASS", 0, false, false},
 		{"mismatch", `{"private-assertion-key":"private-actual-value"}`, "completed", "FAIL", 3, false, false},
-		{"missing", `{}`, "completed", "INCONCLUSIVE (missing_evidence)", 1, false, false},
-		{"invalid evidence", `{"private-invalid":`, "completed", "INCONCLUSIVE (invalid_json)", 1, false, false},
-		{"incomplete delivery", "", "failed", "INCONCLUSIVE (delivery_incomplete)", 1, false, true},
-		{"canceled verification", "", "completed", "INCONCLUSIVE (canceled)", 130, true, false},
+		{"missing", `{}`, "completed", "INCONCLUSIVE reason=missing_evidence", 1, false, false},
+		{"invalid evidence", `{"private-invalid":`, "completed", "INCONCLUSIVE reason=invalid_json", 1, false, false},
+		{"incomplete delivery", "", "failed", "INCONCLUSIVE reason=delivery_incomplete", 1, false, true},
+		{"canceled verification", "", "completed", "INCONCLUSIVE reason=canceled", 130, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -244,8 +250,8 @@ func TestVerificationExitCodes(t *testing.T) {
 			var out, errOut bytes.Buffer
 			code := RunContext(ctx, []string{"run", scenarioFile(t, server.URL, true)}, &out, &errOut)
 			if code != tt.code || errOut.Len() != 0 ||
-				!strings.Contains(out.String(), "Execution: "+tt.outcome) ||
-				!strings.Contains(out.String(), "Verification: "+tt.verdict) {
+				!strings.Contains(out.String(), "outcome="+tt.outcome) ||
+				!strings.Contains(out.String(), "verdict="+tt.verdict) {
 				t.Fatalf("expected exit %d and %s/%s, got %d, stdout %q, stderr %q",
 					tt.code, tt.outcome, tt.verdict, code, out.String(), errOut.String())
 			}
@@ -283,8 +289,8 @@ func TestScheduledOutputRedactsBodies(t *testing.T) {
 		want     []string
 		requests int32
 	}{
-		{[]string{"--dry-run"}, []string{"2 event bodies (values redacted)"}, 0},
-		{nil, []string{"#1 id=", "batch=1 planned_delay=0s", "dispatch_offset=", "completion_offset=", "Attempted: 2"}, 2},
+		{[]string{"--dry-run"}, []string{"body=redacted event_bodies=2"}, 0},
+		{nil, []string{"delay_ns", "dispatch_ns", "complete_ns", "attempted=2"}, 2},
 	} {
 		var out, stderr bytes.Buffer
 		if code := Run(append([]string{"run", path}, tt.flags...), &out, &stderr); code != 0 || stderr.Len() != 0 {
@@ -293,10 +299,35 @@ func TestScheduledOutputRedactsBodies(t *testing.T) {
 		if requests.Load() != tt.requests || strings.Contains(out.String(), "private-") {
 			t.Fatal("incorrect request count or disclosure of private values")
 		}
-		for _, want := range append(tt.want, "Schedule seed: 42") {
+		for _, want := range append(tt.want, "seed=42") {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("output is missing %q", want)
 			}
+		}
+	}
+}
+
+func TestTextPlanUsesRedactedASCIIRecords(t *testing.T) {
+	path := scenarioFile(t, "http://127.0.0.1:8080", true)
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"plan", path, "--format", "text"}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stderr %q", code, &stderr)
+	}
+	text := stdout.String()
+	for _, want := range []string{
+		"outcome=planned exit_code=0", "planned=2 attempted=0", "verdict=NOT_EVALUATED",
+		"matched=0 mismatch=0 missing=0 not_evaluated=1", "initial_delay_ns=0", "duration_ns",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("plan is missing %q", want)
+		}
+	}
+	if strings.Contains(text, "http://") || strings.Contains(text, "private-") {
+		t.Error("plan exposed scenario data")
+	}
+	for _, r := range text {
+		if r != '\n' && (r < ' ' || r > '~') {
+			t.Fatalf("non-portable character %q in plan", r)
 		}
 	}
 }

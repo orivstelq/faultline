@@ -12,3 +12,9 @@ Follow system color preference. Use system sans-serif for labels and tabular sys
 Use a flat utility bar, a separate execution and verification status line, compact key-value fields, and aligned trace tables. Keep exact client offsets available and label their clock origin. Assertions show recorded IDs and outcomes. Preserve precision in the JSON viewer. Keep tables scrollable within the viewport and retain the current report on import errors.
 
 Skip cards, badges, shadows, gradients, illustrations, decorative icons, motion, oversized numbers, and instructional filler. The interface only displays validated report evidence.
+
+## CLI presentation
+
+Use portable, color-free ASCII text. Align summary records and delivery columns with spaces. Keep field names stable and easy to filter. Report all durations and offsets as integer nanoseconds, with an `_ns` suffix in the field or column name.
+
+Keep execution outcome, delivery status, and verification verdict distinct. Identify dispatch ranks and offsets as client observations. Use a dash for unavailable observations. Keep scenario URLs and sensitive inputs out of the preview and summary. Put report output on stdout and diagnostics on stderr. Use JSON for automation.
