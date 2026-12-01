@@ -2,8 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +14,7 @@ import (
 	"time"
 )
 
-func scenarioFile(t *testing.T, target string) string {
+func scenarioFile(t *testing.T, target string, withAssertions bool) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "scenario.yaml")
 	input := fmt.Sprintf(`version: 1
@@ -28,10 +31,13 @@ execution:
   request_count: 2
   concurrency: 1
   limits: {request_timeout: 1s, overall_timeout: 4s, max_response_bytes: 512}
-state_assertions:
+`, target)
+	if withAssertions {
+		input += `state_assertions:
   - key: private-assertion-key
     equals: private-assertion-value
-`, target)
+`
+	}
 	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +45,8 @@ state_assertions:
 }
 
 func TestCLI(t *testing.T) {
-	path := scenarioFile(t, "http://127.0.0.1:8080")
-	unsafePath := scenarioFile(t, "http://user:private-password@127.0.0.1:8080")
+	path := scenarioFile(t, "http://127.0.0.1:8080", true)
+	unsafePath := scenarioFile(t, "http://user:private-password@127.0.0.1:8080", false)
 	missingPath := filepath.Join(t.TempDir(), "missing.yaml")
 	tests := []struct {
 		name           string
@@ -61,10 +67,14 @@ func TestCLI(t *testing.T) {
 		{"unknown run flag", []string{"run", path, "--private-argument"}, 2, "", "Usage:"},
 		{"duplicate flag", []string{"run", path, "--dry-run", "--dry-run"}, 2, "", "Usage:"},
 		{"extra scenario", []string{"run", path, "private-argument", "--dry-run"}, 2, "", "Usage:"},
-		{"execution disabled", []string{"run", path}, 1, "", "HTTP execution engine is not implemented"},
+		{"assertions rejected for execution", []string{"run", path}, 1, "", "empty state_assertions"},
+		{"demo help", []string{"demo", "--help"}, 0, "Serve the synthetic order backend", ""},
+		{"demo invalid mode", []string{"demo", "--mode", "private-mode"}, 2, "", "Usage:"},
+		{"demo invalid port", []string{"demo", "--port", "65536"}, 2, "", "Usage:"},
 		{"valid dry run", []string{"run", path, "--dry-run"}, 0, "Dry run (no requests sent)", ""},
 		{"flag before path", []string{"run", "--dry-run", path}, 0, "Dry run (no requests sent)", ""},
 		{"unsafe target", []string{"run", unsafePath, "--dry-run"}, 1, "", "literal loopback IP"},
+		{"unsafe target during execution", []string{"run", unsafePath}, 1, "", "literal loopback IP"},
 		{"missing file", []string{"run", missingPath, "--dry-run"}, 1, "", "could not open scenario file"},
 	}
 	for _, tt := range tests {
@@ -96,7 +106,7 @@ func TestDryRunRedactsWithoutConnecting(t *testing.T) {
 	defer listener.Close()
 
 	target := "http://" + listener.Addr().String()
-	path := scenarioFile(t, target)
+	path := scenarioFile(t, target, true)
 	var out, errOut bytes.Buffer
 	code := Run([]string{"run", path, "--dry-run"}, &out, &errOut)
 	if code != 0 || errOut.Len() != 0 {
@@ -127,5 +137,62 @@ func TestDryRunRedactsWithoutConnecting(t *testing.T) {
 	}
 	if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
 		t.Fatalf("expected unused listener to time out, got %v", err)
+	}
+}
+
+func TestExecutionOutput(t *testing.T) {
+	tests := []struct {
+		name, outcome, counts, detail string
+		code                          int
+		handler                       http.HandlerFunc
+	}{
+		{"success", "completed", "Attempted: 2 | Confirmed responses: 2", "status=201", 0,
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Private-Response-Header", "private-response-header-value")
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprint(w, "private-response-body")
+			}},
+		{"response body limit", "failed", "Attempted: 1 | Confirmed responses: 1", "status=200 error=response_body_limit", 1,
+			func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, "private-response-body"+strings.Repeat("x", 512))
+			}},
+		{"raw error", "failed", "Attempted: 1 | Confirmed responses: 0", "status=unconfirmed error=transport_error", 1,
+			func(w http.ResponseWriter, _ *http.Request) {
+				conn, rw, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				fmt.Fprint(rw, "HTTP/1.1 private-status\r\n\r\n")
+				_ = rw.Flush()
+			}},
+		{"canceled", "canceled", "Attempted: 0 | Confirmed responses: 0", "(canceled)", 130,
+			func(http.ResponseWriter, *http.Request) { t.Error("canceled run reached the target") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(tt.handler)
+			defer server.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tt.code == 130 {
+				cancel()
+			}
+			var out, errOut bytes.Buffer
+			code := RunContext(ctx, []string{"run", scenarioFile(t, server.URL, false)}, &out, &errOut)
+			if code != tt.code || errOut.Len() != 0 {
+				t.Fatalf("exit %d, stderr %q", code, errOut.String())
+			}
+			for _, want := range []string{"Execution: " + tt.outcome, tt.counts, tt.detail} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("summary did not contain %q: %s", want, out.String())
+				}
+			}
+			for _, hidden := range []string{"private-", "Private-Response-Header", "Authorization", "Cookie", "verified"} {
+				if strings.Contains(out.String(), hidden) {
+					t.Errorf("summary exposed %q", hidden)
+				}
+			}
+		})
 	}
 }

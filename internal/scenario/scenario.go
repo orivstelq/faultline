@@ -129,7 +129,7 @@ func Parse(r io.Reader) (Scenario, error) {
 		}
 		return Scenario{}, errors.New("scenario has an unknown field or invalid field type")
 	}
-	if err := s.validate(); err != nil {
+	if err := s.Validate(); err != nil {
 		return Scenario{}, err
 	}
 	return s, nil

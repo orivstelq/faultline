@@ -1,0 +1,16 @@
+version: 1
+target: http://127.0.0.1:8081
+request:
+  method: POST
+  path: /order-events
+  headers:
+    Content-Type: application/json
+  body: '{"event_id":"demo-order-1"}'
+execution:
+  request_count: 2
+  concurrency: 1
+  between_requests: 100ms
+  limits:
+    request_timeout: 2s
+    overall_timeout: 5s
+    max_response_bytes: 4096

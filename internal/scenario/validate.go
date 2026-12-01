@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-func (s Scenario) validate() error {
+// Validate checks the schema and target policy after decoding.
+func (s Scenario) Validate() error {
 	if s.Version != 1 {
 		return errors.New("scenario version must be 1")
 	}
@@ -51,7 +52,7 @@ func loopbackTarget(raw string) bool {
 	}
 	host := u.Hostname()
 	ip, err := netip.ParseAddr(host)
-	if err != nil || ip.Zone() != "" || ip.Is4In6() || !ip.IsLoopback() {
+	if err != nil || !IsLoopbackIP(ip) {
 		return false
 	}
 
@@ -150,4 +151,9 @@ func (e Execution) validate() error {
 		return errors.New("execution.limits.max_response_bytes must be between 1 and 1048576")
 	}
 	return nil
+}
+
+// IsLoopbackIP applies the same literal IP policy to origins and dial addresses.
+func IsLoopbackIP(ip netip.Addr) bool {
+	return ip.IsLoopback() && ip.Zone() == "" && !ip.Is4In6()
 }
