@@ -84,8 +84,19 @@ execution:
 	}
 }
 
-func TestPublishedExampleImports(t *testing.T) {
-	if _, err := Load(context.Background(), "../../docs/report-example.json"); err != nil {
+func exampleReport(t *testing.T) Report {
+	t.Helper()
+	// Resolve the trusted repository fixture before invoking the CLI's
+	// Windows policy, which refuses raw parent components.
+	path, err := filepath.Abs("../../docs/report-example.json")
+	if err != nil {
 		t.Fatal(err)
 	}
+	r, err := Load(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
+
+func TestPublishedExampleImports(t *testing.T) { exampleReport(t) }

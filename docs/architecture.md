@@ -2,7 +2,7 @@
 
 `cmd/faultline` handles Ctrl+C and termination notifications. Platform shutdown may still interrupt cleanup. `internal/cli` handles arguments and output. `internal/report` defines the redacted JSON contract and report I/O. `internal/scenario` loads and validates YAML, `internal/execute` sends bounded HTTP requests, and `internal/demo` serves an isolated in-memory order backend. YAML is the only direct dependency.
 
-Scenario and report readers bound data independently of file size. Unix opens nonblocking and checks that the handle matches the regular file inspected before opening. Symlinks to regular files are supported on Unix. Windows amd64 resolves a local drive volume, then opens the relative path against its handle while refusing reparses. It checks the opened disk handle and rejects directories, DOS devices, alternate streams, UNC paths, and namespace paths. Windows native runtime checks are a release gate. Other non-Unix targets fail closed.
+Scenario and report readers bound data independently of file size. Unix opens nonblocking and checks that the handle matches the regular file inspected before opening. Symlinks to regular files are supported on Unix. Windows amd64 resolves a local drive volume, then opens the relative path against its handle while refusing reparses. It checks the opened disk handle and rejects directories, DOS devices, alternate streams, UNC paths, namespace paths, and raw parent components (`..`). Use an absolute path for a file in a parent directory. Windows native runtime checks are a release gate. Other non-Unix targets fail closed.
 
 ## Scenario version 1
 

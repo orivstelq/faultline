@@ -169,10 +169,7 @@ request:
 func TestTimingConditionsWithoutAssertionRows(t *testing.T) {
 	for _, reason := range []string{"overlap_not_observed", "dispatch_window_exceeded"} {
 		t.Run(reason, func(t *testing.T) {
-			r, err := Load(context.Background(), "../../docs/report-example.json")
-			if err != nil {
-				t.Fatal(err)
-			}
+			r := exampleReport(t)
 			if reason == "overlap_not_observed" {
 				r.PeakInFlight = 1
 				first := &r.Deliveries[0]
@@ -240,10 +237,7 @@ func TestRejectContradictoryReports(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := Load(context.Background(), "../../docs/report-example.json")
-			if err != nil {
-				t.Fatal(err)
-			}
+			r := exampleReport(t)
 			tt.change(&r)
 			data, err := json.Marshal(r)
 			if err != nil {
@@ -257,10 +251,7 @@ func TestRejectContradictoryReports(t *testing.T) {
 }
 
 func TestEqualTimingOffsetsPreservePossiblePeak(t *testing.T) {
-	r, err := Load(context.Background(), "../../docs/report-example.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := exampleReport(t)
 	for i := range r.Deliveries {
 		d := &r.Deliveries[i]
 		d.DispatchOffset, d.CompletionOffset, d.Duration = 100, 100, 0

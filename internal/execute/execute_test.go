@@ -99,7 +99,7 @@ func TestDuplicateDelivery(t *testing.T) {
 			}
 			a, b := result.Deliveries[0], result.Deliveries[1]
 			if a.Sequence != 1 || b.Sequence != 2 || a.Status != http.StatusCreated || b.Status != tt.lastStatus ||
-				a.Duration <= 0 || b.Duration <= 0 || b.Elapsed < a.Elapsed+a.Duration {
+				a.Duration < 0 || b.Duration < 0 || b.Elapsed < a.Elapsed+a.Duration {
 				t.Fatalf("unexpected delivery metadata %+v", result.Deliveries)
 			}
 

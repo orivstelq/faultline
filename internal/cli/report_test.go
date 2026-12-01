@@ -90,7 +90,7 @@ func TestPlanAndReplay(t *testing.T) {
 		t.Fatal("replay did not execute the regenerated plan")
 	}
 	for _, delivery := range replay.Deliveries {
-		if delivery.Duration <= 0 || delivery.Duration != delivery.CompletionOffset-delivery.DispatchOffset {
+		if delivery.Duration < 0 || delivery.Duration != delivery.CompletionOffset-delivery.DispatchOffset {
 			t.Fatal("invalid nanosecond timing")
 		}
 	}

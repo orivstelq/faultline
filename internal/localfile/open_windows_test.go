@@ -40,7 +40,7 @@ func TestWindowsRegularAndReparsePaths(t *testing.T) {
 	// Add a final-component symlink when the runner permits its creation.
 	link := filepath.Join(dir, "link.json")
 	paths := []string{dir, filepath.Join(dir, "junction", "report.json"), filepath.Join(dir, "junction"),
-		filename + ":stream", `\\.\pipe\faultline-test`, `\\?\C:\Windows\win.ini`, `\\example.invalid\share\anything`,
+		filename + ":stream", target + `\..\target\report.json`, `\\.\pipe\faultline-test`, `\\?\C:\Windows\win.ini`, `\\example.invalid\share\anything`,
 		"C:report.json", "NUL", "COM1.txt", filename + ".", filename + " "}
 	if err := os.Symlink(filename, link); err == nil {
 		paths = append(paths, link)
