@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify byte-identical v0.1.x release candidates."""
+"""Build and verify byte-identical Faultline release archives."""
 import argparse
 import gzip
 import hashlib
@@ -14,13 +14,19 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = (
-    ("darwin", "amd64"),
-    ("darwin", "arm64"),
+PUBLIC_TARGETS = (
     ("linux", "amd64"),
     ("linux", "arm64"),
     ("windows", "amd64"),
 )
+CANDIDATE_TARGETS = (("darwin", "amd64"), ("darwin", "arm64")) + PUBLIC_TARGETS
+ASSETS = {
+    "LICENSE": "LICENSE",
+    "QUICKSTART.md": "docs/standalone-quickstart.md",
+    "examples/duplicate-buggy.yaml": "examples/duplicate-buggy.yaml",
+    "examples/duplicate-fixed.yaml": "examples/duplicate-fixed.yaml",
+    "examples/seeded-delays.yaml": "examples/seeded-delays.yaml",
+}
 
 
 def version():
@@ -62,21 +68,20 @@ def build(target, arch, base):
              "-ldflags=-s -w -buildid=", "-o", str(binary), "./cmd/faultline"],
             check=True, cwd=ROOT, env=env,
         )
-        return archive(base, target, [
-            (name, binary.read_bytes(), 0o755),
-            ("LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644),
-            ("README.md", (ROOT / "README.md").read_bytes(), 0o644),
-        ])
+        files = [(name, binary.read_bytes(), 0o755)]
+        files.extend((name, (ROOT / source).read_bytes(), 0o644) for name, source in ASSETS.items())
+        return archive(base, target, files)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new output directory")
+    parser.add_argument("--public", action="store_true", help="package only Linux and Windows public assets")
     args = parser.parse_args()
     release = version()
     args.output.mkdir()
     hashes = []
-    for target, arch in TARGETS:
+    for target, arch in PUBLIC_TARGETS if args.public else CANDIDATE_TARGETS:
         base = f"faultline_{release}_{target}_{arch}"
         name = base + (".zip" if target == "windows" else ".tar.gz")
         result = build(target, arch, base)

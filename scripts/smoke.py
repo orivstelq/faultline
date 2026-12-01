@@ -5,10 +5,13 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import stat
 import subprocess
 import tempfile
 import tarfile
 import zipfile
+
+from release import ASSETS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,12 +24,12 @@ def check(binary, *args, expected=0):
     return run.stdout
 
 
-def smoke(binary, version):
+def smoke(binary, version, examples=ROOT / "examples"):
     if check(binary, "version").strip() != f"faultline {version}":
         raise SystemExit("unexpected application version")
     if "faultline ui" not in check(binary, "help"):
         raise SystemExit("UI command missing from help")
-    scenario = ROOT / "examples/seeded-delays.yaml"
+    scenario = examples / "seeded-delays.yaml"
     plan = json.loads(check(binary, "plan", scenario))
     if (plan["execution_outcome"] != "planned" or
             plan["counts"]["attempted"] != 0 or
@@ -51,11 +54,14 @@ def archive_smoke(artifacts, version):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != sums.get(name):
         raise SystemExit(f"checksum mismatch: {name}")
     exe = "faultline.exe" if os_name == "windows" else "faultline"
-    allowed = {f"{base}/{item}" for item in (exe, "LICENSE", "README.md")}
+    allowed = {f"{base}/{item}" for item in (exe, *ASSETS)}
     with tempfile.TemporaryDirectory(prefix="faultline-extract-") as path:
         if os_name == "windows":
             with zipfile.ZipFile(archive) as zipped:
-                if set(zipped.namelist()) != allowed or len(zipped.namelist()) != len(allowed):
+                members = zipped.infolist()
+                if {member.filename for member in members} != allowed or len(members) != len(allowed) or not all(
+                    stat.S_ISREG(member.external_attr >> 16) for member in members
+                ):
                     raise SystemExit("unexpected ZIP contents")
                 zipped.extractall(path)
         else:
@@ -67,9 +73,10 @@ def archive_smoke(artifacts, version):
                     raise SystemExit("unexpected tar contents")
                 tar.extractall(path, filter="data")
         target = Path(path) / base
-        if (target / "LICENSE").read_bytes() != (ROOT / "LICENSE").read_bytes():
-            raise SystemExit("archive license differs")
-        smoke(target / exe, version)
+        for name, source in ASSETS.items():
+            if (target / name).read_bytes() != (ROOT / source).read_bytes():
+                raise SystemExit(f"archive contents differ: {name}")
+        smoke(target / exe, version, target / "examples")
 
 
 def main():

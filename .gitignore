@@ -1,6 +1,11 @@
 /faultline
 /faultline.exe
 /bin/
+/reports/
+/run.json
+/candidate/
+/release-assets/
+/scripts/__pycache__/
 *.test
 coverage.out
 .DS_Store

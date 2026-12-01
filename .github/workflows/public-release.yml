@@ -1,0 +1,115 @@
+name: Public release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing public release tag (v0.1.0)
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: faultline-public-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  GOTOOLCHAIN: local
+
+jobs:
+  package:
+    if: >-
+      vars.FAULTLINE_PUBLIC_RELEASE_ENABLED == 'true' &&
+      github.repository == 'orivstelq/faultline' &&
+      github.repository_id == '1478885941' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.tag == 'v0.1.0'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify public repository and existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
+          test "$RELEASE_TAG" = "v$(cat internal/buildinfo/VERSION)"
+          ref="refs/tags/$RELEASE_TAG"
+          sha=$(git ls-remote --exit-code origin "$ref" "${ref}^{}" |
+            awk -v ref="$ref" '$2 == ref { tag=$1 } $2 == ref "^{}" { peeled=$1 } END { print (peeled ? peeled : tag) }')
+          test "$sha" = "$GITHUB_SHA"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: .github/go-version
+      - run: go mod verify
+      - run: python3 scripts/release.py --public release-assets
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: faultline-public-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  attest:
+    needs: package
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: faultline-public-assets
+          path: release-assets
+      - run: cd release-assets && sha256sum --check --strict SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+  draft:
+    needs: attest
+    environment: public-release
+    permissions:
+      contents: write
+      attestations: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: faultline-public-assets
+          path: release-assets
+      - name: Verify provenance and stage draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release-assets
+          sha256sum --check --strict SHA256SUMS
+          assets=(
+            SHA256SUMS
+            faultline_0.1.0_linux_amd64.tar.gz
+            faultline_0.1.0_linux_arm64.tar.gz
+            faultline_0.1.0_windows_amd64.zip
+          )
+          for asset in "${assets[@]}"; do
+            gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/public-release.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
+          ref="refs/tags/$RELEASE_TAG"
+          sha=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "$ref" "${ref}^{}" |
+            awk -v ref="$ref" '$2 == ref { tag=$1 } $2 == ref "^{}" { peeled=$1 } END { print (peeled ? peeled : tag) }')
+          test "$sha" = "$GITHUB_SHA"
+          gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --draft \
+            --title "Faultline $RELEASE_TAG" --notes "Verify the checksums and GitHub build provenance before extracting an archive."
