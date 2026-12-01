@@ -14,7 +14,7 @@ JSON stdout contains one report per execution that reaches the planner or engine
 
 ## JSON schema v1
 
-See the [JSON Schema](report-schema-v1.json) and [example report](report-example.json). All named fields are required. Report, planner, and Faultline versions describe the format, scheduling algorithm, and CLI build version respectively.
+See the [JSON Schema](report-schema-v1.json) and [example report](report-example.json). All named fields are required. Report, planner, and Faultline versions describe the format, scheduling algorithm, and CLI build version respectively. The CLI build version is informational.
 
 - All timings are integer nanoseconds. The seed is either a canonical decimal string holding the full unsigned 64-bit value or null.
 - Schedule entries and delivery observations share one-based sequence numbers. An entry's ID is its one-based position before shuffling. Deliveries appear in plan order. An unattempted row uses `attempted: false`, `status_check: "not_evaluated"`, empty error code, and zero observations. Status 0 means no confirmed response status.
@@ -23,6 +23,6 @@ See the [JSON Schema](report-schema-v1.json) and [example report](report-example
 
 ## Replay
 
-Supply the original YAML separately. Replay validates the scenario with the current safety policy, imports at most 2 MiB of strict JSON from a regular file, checks all three versions, and compares the regenerated plan with saved metadata. The comparison covers normalized schedule inputs (worker count, batch waits, order, seed, delay mode, and jitter bound), and each derived sequence, event ID, batch, and delay. The current YAML supplies every byte of request configuration. Replay cannot authenticate unrelated scenario content or identify changes to bodies, credentials, targets, timeouts, or assertions that leave scheduling unchanged.
+Supply the original YAML separately. Replay validates the scenario with the current safety policy, imports at most 2 MiB of strict JSON from a regular file, checks the report schema and planner versions, and compares the regenerated plan with saved metadata. The comparison covers normalized schedule inputs (worker count, batch waits, order, seed, delay mode, and jitter bound), and each derived sequence, event ID, batch, and delay. The current YAML supplies every byte of request configuration. Replay cannot authenticate unrelated scenario content or identify changes to bodies, credentials, targets, timeouts, or assertions that leave scheduling unchanged.
 
 Reports are unauthenticated and serve as schedule checks. Client timing, network order, and resulting service state may vary between runs even when the schedule is identical.

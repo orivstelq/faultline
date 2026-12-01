@@ -7,7 +7,7 @@
   "properties": {
     "schema_version": {"const": 1},
     "planner_version": {"const": 1},
-    "faultline_version": {"const": "0.1.0-dev"},
+    "faultline_version": {"type": "string", "pattern": "\\S", "description": "Informational CLI build version."},
     "execution_outcome": {"enum": ["planned", "completed", "failed", "incomplete", "canceled"]},
     "execution_reason": {"enum": ["", "canceled", "overall_timeout", "request_timeout", "invalid_request", "destination_rejected", "tls_verification", "connection_refused", "connection_reset", "connection_closed", "connection_unreachable", "response_header_limit", "connection_failed", "transport_error", "redirect_rejected", "protocol_upgrade_rejected", "response_body_limit", "delivery_incomplete"]},
     "exit_code": {"enum": [0, 1, 3, 130]},

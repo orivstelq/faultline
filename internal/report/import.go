@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/orivstelq/faultline/internal/execute"
@@ -37,7 +38,7 @@ func decode(ctx context.Context, data []byte) (Report, error) {
 	if !ok || json.Unmarshal(data, &r) != nil {
 		return Report{}, errInvalid
 	}
-	if r.SchemaVersion != SchemaVersion || r.PlannerVersion != execute.PlannerVersion || r.FaultlineVersion != FaultlineVersion {
+	if r.SchemaVersion != SchemaVersion || r.PlannerVersion != execute.PlannerVersion {
 		return Report{}, errors.New("incompatible replay report version")
 	}
 	// Round-trip the typed shape to enforce exact field names, required fields,
@@ -91,7 +92,7 @@ func validDelay(d time.Duration) bool { return d >= 0 && d <= 30*time.Second }
 func (r Report) valid() bool {
 	v := r.Verification
 	n := len(r.Plan.Entries)
-	if !r.Plan.valid() || len(r.Deliveries) != n || v.Assertions == nil || len(v.Assertions) > scenarioAssertionBound ||
+	if strings.TrimSpace(r.FaultlineVersion) == "" || !r.Plan.valid() || len(r.Deliveries) != n || v.Assertions == nil || len(v.Assertions) > scenarioAssertionBound ||
 		r.PeakInFlight < 0 || r.PeakInFlight > r.Plan.Concurrency || r.MaxBatchDispatchSpread < 0 ||
 		!validStatus(v.Status) || !validVerificationReason(v.Reason) {
 		return false
@@ -110,23 +111,23 @@ func (r Report) valid() bool {
 			return false
 		}
 	case execute.Failed:
-		if r.Reason == "" || !validDeliveryError(r.Reason) {
+		if r.Reason == "" || r.Reason == "canceled" || r.Reason == "overall_timeout" || !validDeliveryError(r.Reason) {
 			return false
 		}
 	default:
 		return false
 	}
-	switch v.Verdict {
-	case execute.Pass, execute.Fail, execute.Inconclusive, execute.NotEvaluated:
-	default:
-		return false
-	}
 	execution := execute.Result{Outcome: r.Outcome, Verification: execute.VerificationResult{Verdict: v.Verdict, Reason: v.Reason}}
+	skipped := false
 	for i, assertion := range v.Assertions {
 		if assertion.ID != i+1 || (assertion.Outcome != notEvaluated && assertion.Outcome != "matched" &&
 			assertion.Outcome != "mismatch" && assertion.Outcome != "missing") {
 			return false
 		}
+		if skipped && assertion.Outcome != notEvaluated {
+			return false
+		}
+		skipped = assertion.Outcome == notEvaluated
 		execution.Verification.Assertions = append(execution.Verification.Assertions, execute.AssertionOutcome(assertion.Outcome))
 	}
 	counts := r.counts(execution.Verification.Counts())
@@ -137,35 +138,85 @@ func (r Report) valid() bool {
 		return r.ExitCode == 0 && counts.Attempted == 0 && v.Verdict == execute.NotEvaluated &&
 			v.Reason == "" && v.Status == 0 && !v.ReadComplete && counts.Assertions.NotEvaluated == len(v.Assertions)
 	}
+	if r.ExitCode != execution.ExitCode() {
+		return false
+	}
+	return r.validVerification(counts)
+}
+
+func (r Report) validVerification(counts Counts) bool {
+	v := r.Verification
+	a := counts.Assertions
+	noResponse := v.Status == 0 && !v.ReadComplete
+	unevaluated := a.NotEvaluated == len(v.Assertions)
+	hasChecks := false
+	for _, delivery := range r.Deliveries {
+		if delivery.StatusCheck != notEvaluated {
+			hasChecks = true
+			break
+		}
+	}
 	if r.Outcome != execute.Completed {
-		return (v.Verdict == execute.Inconclusive || v.Verdict == execute.NotEvaluated) &&
-			counts.Assertions.NotEvaluated == len(v.Assertions) && v.Status == 0 && !v.ReadComplete &&
-			r.ExitCode == execution.ExitCode()
+		if !unevaluated || !noResponse {
+			return false
+		}
+		if v.Verdict == execute.Inconclusive {
+			// Expectations can be configured even when no status was confirmed.
+			return v.Reason == "delivery_incomplete"
+		}
+		return v.Verdict == execute.NotEvaluated && v.Reason == "" && len(v.Assertions) == 0 && !hasChecks
 	}
-	if counts.ReadsCompleted != n {
+	if counts.ReadsCompleted != counts.Planned || (len(v.Assertions) == 0 && !noResponse) {
 		return false
 	}
-	statusMismatch := counts.StatusMismatches > 0 && v.Reason != "canceled"
-	if statusMismatch != (v.Verdict == execute.Fail && v.Reason == "delivery_status_mismatch") {
+	evidenceRead := v.ReadComplete && v.Status >= 200 && v.Status < 300
+	if !unevaluated && !evidenceRead {
 		return false
 	}
-	switch v.Verdict {
-	case execute.Pass, execute.NotEvaluated:
-		if v.Reason != "" || counts.Assertions.Matched != len(v.Assertions) ||
-			(v.Verdict == execute.NotEvaluated && len(v.Assertions) != 0) {
-			return false
-		}
-	case execute.Fail:
-		if !statusMismatch && (v.Reason != "" || counts.Assertions.Mismatched == 0 ||
-			counts.Assertions.Missing != 0 || counts.Assertions.NotEvaluated != 0) {
-			return false
-		}
-	case execute.Inconclusive:
-		if v.Reason == "" || len(v.Assertions) == 0 {
-			return false
-		}
+	if counts.StatusMismatches > 0 && v.Reason != "canceled" {
+		return v.Verdict == execute.Fail && v.Reason == "delivery_status_mismatch"
 	}
-	return r.ExitCode == execution.ExitCode()
+	switch v.Reason {
+	case "":
+		switch {
+		case len(v.Assertions) == 0 && hasChecks:
+			return v.Verdict == execute.Pass
+		case len(v.Assertions) == 0:
+			return v.Verdict == execute.NotEvaluated
+		case a.NotEvaluated != 0 || a.Missing != 0:
+			return false
+		case a.Mismatched > 0:
+			return v.Verdict == execute.Fail
+		default:
+			return v.Verdict == execute.Pass
+		}
+	case "delivery_incomplete", "delivery_status_mismatch":
+		return false
+	}
+	if v.Verdict != execute.Inconclusive {
+		return false
+	}
+	switch v.Reason {
+	case "overlap_not_observed":
+		return noResponse && unevaluated && r.Plan.Concurrency >= 2 && r.PeakInFlight < 2
+	case "dispatch_window_exceeded":
+		return noResponse && unevaluated && r.Plan.Concurrency >= 2 && r.MaxBatchDispatchSpread > time.Nanosecond
+	}
+	if len(v.Assertions) == 0 {
+		return false
+	}
+	switch v.Reason {
+	case "canceled", "overall_timeout", "request_timeout":
+		return true
+	case "missing_evidence":
+		return a.Missing > 0 && a.NotEvaluated == 0
+	case "invalid_json":
+		return evidenceRead && unevaluated
+	case "verification_http_status":
+		return v.ReadComplete && !evidenceRead && unevaluated
+	default:
+		return !v.ReadComplete && unevaluated
+	}
 }
 
 // Each YAML assertion requires more than 16 bytes in the bounded scenario.
@@ -173,6 +224,9 @@ const scenarioAssertionBound = 16384
 
 func (r Report) validDeliveries(attempts int) bool {
 	dispatches, completions := make([]bool, attempts+1), make([]bool, attempts+1)
+	statusChecks := make(map[int]string)
+	hasChecks, hasUnchecked := false, false
+	hasFailure := false
 	for i, d := range r.Deliveries {
 		if d.Sequence != i+1 || !validStatus(d.Status) || !validDeliveryError(d.Error) {
 			return false
@@ -188,16 +242,40 @@ func (r Report) validDeliveries(attempts int) bool {
 			d.DispatchOffset < 0 || d.CompletionOffset < d.DispatchOffset || d.Duration != d.CompletionOffset-d.DispatchOffset {
 			return false
 		}
-		switch d.StatusCheck {
-		case notEvaluated:
-		case "matched", "mismatch":
-			if d.Status == 0 && !d.ReadComplete {
+		if d.ReadComplete {
+			switch d.Error {
+			case "":
+			case "canceled", "request_timeout", "overall_timeout":
+				if r.Outcome == execute.Completed {
+					return false
+				}
+			default:
 				return false
 			}
+		} else if d.Error == "" {
+			return false
+		}
+		hasFailure = hasFailure || d.Error == r.Reason
+		confirmed := d.Status != 0 || d.ReadComplete
+		switch d.StatusCheck {
+		case notEvaluated:
+			hasUnchecked = hasUnchecked || confirmed
+		case "matched", "mismatch":
+			if !confirmed || (d.StatusCheck == "matched" && (d.Status < 200 || d.Status > 599)) {
+				return false
+			}
+			if previous, exists := statusChecks[d.Status]; exists && previous != d.StatusCheck {
+				return false
+			}
+			statusChecks[d.Status] = d.StatusCheck
+			hasChecks = true
 		default:
 			return false
 		}
 		dispatches[d.DispatchOrder], completions[d.CompletionOrder] = true, true
+	}
+	if (hasChecks && hasUnchecked) || (r.Outcome == execute.Failed && !hasFailure) {
+		return false
 	}
 	if attempts <= 1 || r.Plan.Concurrency == 1 {
 		if r.MaxBatchDispatchSpread != 0 {

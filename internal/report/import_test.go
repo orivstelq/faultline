@@ -34,13 +34,17 @@ execution:
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	otherBuild := strings.Replace(string(data), FaultlineVersion, "9.8.7", 1)
+	if _, err := decode(ctx, []byte(otherBuild)); err != nil {
+		t.Fatalf("compatible versions with a different CLI build: %v", err)
+	}
 	if _, err := decode(ctx, data); err != nil {
 		t.Fatal(err)
 	}
 	for _, changes := range [][2]string{
 		{`"schema_version":1`, `"schema_version":2`},
 		{`"planner_version":1`, `"planner_version":2`},
-		{`"faultline_version":"0.1.0-dev"`, `"faultline_version":"old"`},
+		{`"faultline_version":"0.1.0-dev"`, `"faultline_version":""`},
 		{`"schema_version":1`, `"schema_version":1,"\u0073chema_version":1`},
 		{`"exit_code":0,`, ""},
 		{`"exit_code":0`, `"Exit_code":0`},
