@@ -6,14 +6,17 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"log"
 	"mime"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/orivstelq/faultline/internal/buildinfo"
 	"github.com/orivstelq/faultline/internal/report"
 )
 
@@ -21,15 +24,15 @@ import (
 var assets embed.FS
 
 // Run binds an IPv4 loopback listener and serves until ctx is canceled.
-// initial is an optional report already validated by the caller.
-func Run(ctx context.Context, port int, initial *report.Report, ready func(string) bool) error {
+// initial is an optional report already validated by the caller. filename is its display name.
+func Run(ctx context.Context, port int, initial *report.Report, filename string, ready func(string) bool) error {
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		return errors.New("could not bind report inspector on loopback")
 	}
 	defer listener.Close()
 	host := listener.Addr().String()
-	handler, err := newHandler(host, initial)
+	handler, err := newHandler(host, initial, filename)
 	if err != nil {
 		return errors.New("could not prepare report inspector")
 	}
@@ -67,7 +70,7 @@ type asset struct {
 	mediaType string
 }
 
-func newHandler(host string, initial *report.Report) (http.Handler, error) {
+func newHandler(host string, initial *report.Report, filename string) (http.Handler, error) {
 	files := map[string]asset{
 		"/":          {mediaType: "text/html; charset=utf-8"},
 		"/style.css": {mediaType: "text/css; charset=utf-8"},
@@ -81,6 +84,12 @@ func newHandler(host string, initial *report.Report) (http.Handler, error) {
 		body, err := assets.ReadFile(name)
 		if err != nil {
 			return nil, err
+		}
+		if path == "/" {
+			body = []byte(strings.NewReplacer(
+				"{{FAULTLINE_VERSION}}", html.EscapeString(buildinfo.Version()),
+				"{{STARTUP_FILENAME}}", html.EscapeString(filename),
+			).Replace(string(body)))
 		}
 		file.body = body
 		files[path] = file

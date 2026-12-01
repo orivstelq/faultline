@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -38,6 +39,7 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	var initial *report.Report
+	var filename string
 	if *path != "" {
 		r, err := report.Load(ctx, *path)
 		if err != nil {
@@ -47,12 +49,13 @@ func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return diagnostic(stderr, "could not load initial report")
 		}
 		initial = &r
+		filename = filepath.Base(*path)
 	}
 
 	// The listener is bound before the callback. The optional opener runs
 	// alongside serving and never determines the command's exit status.
 	var browserDone chan struct{}
-	err = ui.Run(ctx, *port, initial, func(address string) bool {
+	err = ui.Run(ctx, *port, initial, filename, func(address string) bool {
 		if write(stdout, stderr, "Faultline report inspector: "+address+"\nOpen this address in a local browser. Press Ctrl+C to stop.\n") != 0 {
 			return false
 		}

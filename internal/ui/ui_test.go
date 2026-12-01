@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orivstelq/faultline/internal/buildinfo"
 	"github.com/orivstelq/faultline/internal/report"
 )
 
@@ -29,7 +30,7 @@ func sampleReport(t *testing.T) []byte {
 }
 
 func TestHandlerRoutesAndSecurity(t *testing.T) {
-	handler, err := newHandler(testHost, nil)
+	handler, err := newHandler(testHost, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,9 +95,27 @@ func TestHandlerRoutesAndSecurity(t *testing.T) {
 	}
 }
 
+func TestToolbarMetadataEscapesFilename(t *testing.T) {
+	handler, err := newHandler(testHost, nil, `report"><script>.json`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = testHost
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK ||
+		!strings.Contains(body, `data-startup-name="report&#34;&gt;&lt;script&gt;.json"`) ||
+		!strings.Contains(body, `class="mono">`+buildinfo.Version()+`</span>`) ||
+		strings.Contains(body, `report"><script>`) {
+		t.Fatal("toolbar metadata is missing or not escaped")
+	}
+}
+
 func TestReportValidation(t *testing.T) {
 	sample := sampleReport(t)
-	handler, err := newHandler(testHost, nil)
+	handler, err := newHandler(testHost, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +175,7 @@ func TestRunLoopbackAndShutdown(t *testing.T) {
 	started := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, 0, &r, func(address string) bool {
+		done <- Run(ctx, 0, &r, "run.json", func(address string) bool {
 			started <- address
 			return true
 		})
@@ -206,7 +225,7 @@ func TestOccupiedPortErrorIsSanitized(t *testing.T) {
 	}
 	defer listener.Close()
 	port := listener.Addr().(*net.TCPAddr).Port
-	err = Run(context.Background(), port, nil, func(string) bool {
+	err = Run(context.Background(), port, nil, "", func(string) bool {
 		t.Error("announced occupied port")
 		return false
 	})
