@@ -16,6 +16,22 @@ site/.venv/bin/python -m http.server 8000 --bind 127.0.0.1 --directory site/dist
 
 Open `http://127.0.0.1:8000/`. Build dependencies are separate from the Go module. Navigation and assets use relative URLs so the output can live under a path prefix.
 
+## GitHub Pages
+
+In the canonical `orivstelq/faultline` repository, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. In **Settings → Environments → github-pages**, restrict deployment branches to `main`.
+
+The [Pages workflow](../.github/workflows/pages.yml) runs on pushes to `main` or can be run manually from **Actions → Deploy documentation to GitHub Pages** with `main` selected. It builds the site, runs `site/check.py`, and deploys only `site/dist/`. After a successful deployment, the job links to [the project site](https://orivstelq.github.io/faultline/).
+
+To preview the `/faultline/` prefix locally, build and check the site as above, then serve the output from a subdirectory:
+
+```sh
+preview=$(mktemp -d)
+cp -R site/dist "$preview/faultline"
+python3 -m http.server 8000 --bind 127.0.0.1 --directory "$preview"
+```
+
+Open `http://127.0.0.1:8000/faultline/`.
+
 ## Refresh the homepage demonstration
 
 Use Go 1.25 or later and a free local port 8083. From the repository root:
