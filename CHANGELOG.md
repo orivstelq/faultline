@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-01)
+
+[Published release](https://github.com/orivstelq/faultline/releases/tag/v0.1.0)
 
 - Add bounded loopback HTTP scenarios, seeded delivery plans, and typed state verification.
 - Add redacted JSON reports, plan inspection and replay, and the embedded local report inspector.
