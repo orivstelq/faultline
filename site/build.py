@@ -17,6 +17,8 @@ ROOT = SITE.parent
 DIST = SITE / "dist"
 REPO = "https://github.com/orivstelq/faultline"
 README = "README.md"
+QUICKSTART = "docs/quickstart.md"
+CLI = "docs/cli.md"
 ARCH = "docs/architecture.md"
 REPORT = "docs/reporting.md"
 RELEASE = "docs/release.md"
@@ -82,21 +84,21 @@ def slugify(name):
 
 def target(source, fragment):
     pages = {
-        README: {
-            "repository-checkout": "quickstart",
-            "try-concurrent-duplicate-delivery": "quickstart",
-            "try-duplicate-delivery": "quickstart",
-            "exit-codes": "cli",
-            "json-reports-and-replay": "replay",
-            "inspect-a-report-locally": "inspector",
-        },
+        README: {"macos-source-installation": "installation", "standalone-downloads": "installation"},
+        QUICKSTART: {"": "quickstart"},
+        CLI: {"": "cli"},
         ARCH: {
             "scenario-version-1": "scenarios",
             "planning-delivery-and-reporting": "scheduling",
             "verification": "assertions",
             "": "architecture",
         },
-        REPORT: {"replay": "replay", "": "reports"},
+        REPORT: {
+            "replay": "replay",
+            "json-reports-and-replay": "replay",
+            "inspect-a-report-locally": "inspector",
+            "": "reports",
+        },
         RELEASE: {"": "release"},
         "docs/standalone-quickstart.md": {"": "standalone"},
         "SECURITY.md": {"": "security"},
@@ -163,16 +165,9 @@ def markdown(page, source, text):
 
 def excerpt(page, source, heading=None):
     text = section(source, heading)
-    if source == README and heading == "Repository checkout":
-        text = text.replace("The examples in the rest of this README", "These examples")
     if source == ARCH and heading == "Local report inspector":
         text = text.replace("## Local report inspector", "## Inspector architecture", 1)
     return markdown(page, source, text)
-
-
-def content(page, name):
-    source = f"site/content/{name}.md"
-    return markdown(page, source, (ROOT / source).read_text(encoding="utf-8"))
 
 
 def doc(slug):
@@ -226,7 +221,7 @@ def section_navigation(page, body):
     return f'<nav class="section-nav" aria-label="On this page"><p>On this page</p><ul>{links}</ul></nav>'
 
 
-def layout(page, title, body, version, *, documentation=False, description=""):
+def layout(page, title, body, version, *, documentation=False, description="", release_url=None):
     def asset(name):
         return relative(page, f"assets/{name}")
 
@@ -274,7 +269,7 @@ def layout(page, title, body, version, *, documentation=False, description=""):
       {a(page, doc("installation"), "Installation", current=page == doc("installation"))}
       {a(page, REPO, "GitHub")}
     </nav>
-    <span class="version">{escape(version)}</span>
+    <span class="version">{a(page, release_url, version) if release_url else escape(version)}</span>
   </div>
 </header>
 {body}
@@ -382,10 +377,13 @@ def main():
                         (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.MULTILINE)
     if not heading or evidence["version"] != version:
         raise ValueError("Update the release label and demo capture for the current CLI version")
-    release_label = f'v{version} {heading[1]}'
+    published = re.fullmatch(r"\d{4}-\d{2}-\d{2}", heading[1])
+    release_label = f"v{version}" if published else f"v{version} {heading[1]}"
+    release_url = f"{REPO}/releases/tag/v{version}" if published else None
 
     write("index.html", layout("index.html", "Reliability testing for event-driven backends", home(evidence),
-                              release_label, description="Faultline schedules local HTTP deliveries and checks business state."))
+                              release_label, description="Faultline schedules local HTTP deliveries and checks business state.",
+                              release_url=release_url))
 
     for name in (*TITLES, "index", "standalone"):
         page = doc(name)
@@ -403,7 +401,7 @@ def main():
         else:
             title = TITLES[name]
             body = documentation(name, page, evidence)
-        write(page, layout(page, title, body, release_label, documentation=True))
+        write(page, layout(page, title, body, release_label, documentation=True, release_url=release_url))
 
     assets = ["site.css", "mark-dark.svg", "mark-light.svg", "wordmark-dark.svg",
               "wordmark-light.svg", "favicon.svg", "favicon-16.png", "favicon-32.png",
@@ -416,28 +414,23 @@ def main():
 
 def documentation(name, page, evidence):
     excerpts = {
-        "installation": [(RELEASE, "macOS source installation")],
-        "quickstart": [(README, "Repository checkout"),
-                       (README, "Try concurrent duplicate delivery"), (README, "Try duplicate delivery")],
+        "installation": [(README, "macOS source installation"), (README, "Standalone downloads")],
+        "quickstart": [(QUICKSTART, None)],
         "scenarios": [(ARCH, "Scenario version 1")],
-        "cli": [(README, "Exit codes")],
+        "cli": [(CLI, None)],
         "scheduling": [(ARCH, "Planning, delivery, and reporting")],
         "assertions": [(ARCH, "Verification")],
         "reports": [(REPORT, ""), (REPORT, "JSON schema v1")],
-        "replay": [(REPORT, "Replay"), (README, "JSON reports and replay")],
-        "inspector": [(README, "Inspect a report locally"), (ARCH, "Local report inspector")],
+        "replay": [(REPORT, "Replay"), (REPORT, "JSON reports and replay")],
+        "inspector": [(REPORT, "Inspect a report locally"), (ARCH, "Local report inspector")],
         "architecture": [(ARCH, ""), (ARCH, "Target policy"), (ARCH, "Demo backend")],
         "security": [("SECURITY.md", None)],
-        "release": [(RELEASE, "Verify and use a standalone archive"), (RELEASE, "Build and verify a candidate")],
+        "release": [(RELEASE, ""), (RELEASE, "Verify and use a standalone archive"), (RELEASE, "Build and verify a candidate")],
         "contributing": [("CONTRIBUTING.md", None)],
     }
     body = "".join(excerpt(page, source, heading) for source, heading in excerpts[name])
-    if name in ("installation", "cli", "release"):
-        body = content(page, name) + body
     if name == "cli":
         body = output(evidence["help"]) + body
-    if name == "quickstart":
-        body += content(page, "quickstart")
     if name == "scenarios":
         links = "".join(f'<li>{a(page, f"examples/{file}", label, download=True)}</li>'
                         for file, label in EXAMPLES.items())

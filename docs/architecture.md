@@ -72,7 +72,7 @@ The `equals` value may be a string, a JSON-syntax number, a boolean, or explicit
 
 Handled cancellation takes precedence and exits 130. Delivery failure or incompleteness exits 1, even when a delivery already returned an unexpected status. After completed delivery, an explicit status mismatch takes precedence over the state verdict and exits 3, unless verification was canceled. Within state verification, missing evidence takes precedence over state value mismatches. The report retains the individual observations. HTTP status alone cannot establish a business outcome.
 
-See the [report and replay contract](reporting.md) and [exit code table](../README.md#exit-codes).
+See the [report and replay contract](reporting.md) and [exit code table](cli.md#exit-codes).
 
 ## Local report inspector
 

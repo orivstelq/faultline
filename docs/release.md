@@ -1,4 +1,6 @@
-# Release candidates and installation
+# Release verification
+
+[Faultline v0.1.0](https://github.com/orivstelq/faultline/releases/tag/v0.1.0) provides [Linux and Windows archives](../README.md#standalone-downloads) and [SHA256SUMS](https://github.com/orivstelq/faultline/releases/download/v0.1.0/SHA256SUMS). macOS installs from source.
 
 The application version comes from [VERSION](../internal/buildinfo/VERSION). The JSON schema and planner versions follow their own compatibility rules.
 
@@ -19,34 +21,28 @@ The manual **Release candidate** workflow runs on private main. It retains five 
 
 ## macOS source installation
 
-Use Go 1.25 or later with the latest patch available for your Go release. The following command becomes available once the repository is public and the `v0.1.0` tag exists.
-
-```sh
-go install github.com/orivstelq/faultline/cmd/faultline@v0.1.0
-faultline version
-```
-
-Put `GOBIN` on PATH, or the `bin` directory of the first `GOPATH` entry when `GOBIN` is unset. Before the public tag is available, use a repository checkout and `go build -o ./faultline ./cmd/faultline`. The Go installation contains the executable. Obtain a checkout for the README examples.
-
-macOS amd64 and arm64 archives remain internal candidates. The public workflow excludes both until Developer ID signing and notarization are available. Follow local security policy for internal candidates.
+Follow the [versioned Go installation](../README.md#macos-source-installation). The public workflow excludes macOS AMD64 and ARM64 archives until Developer ID signing and notarization are available.
 
 ## Prepare a public release
 
-The [public release workflow](../.github/workflows/public-release.yml) stays inactive while `FAULTLINE_PUBLIC_RELEASE_ENABLED` is unset or differs from `true`. Leave it unset until launch is approved. Before activating it, configure the `public-release` environment with required reviewers.
+The [public release workflow](../.github/workflows/public-release.yml) requires `FAULTLINE_PUBLIC_RELEASE_ENABLED` to be `true` before packaging. Keep it unset between approved releases. Before activating it, configure the `public-release` environment with required reviewers.
 
 Before changing repository visibility, let any running internal candidate workflow finish and ensure all retained artifacts containing macOS binaries have expired or been removed. The internal workflow skips public repositories.
 
-Dispatch manually on main with `v0.1.0` after the repository and tag are public. The workflow checks the canonical repository, visibility, and that the existing tag resolves to the workflow commit and matches VERSION. It builds Linux amd64, Linux arm64, and Windows amd64 with the candidate build settings, then generates GitHub build provenance attestations for the archives and `SHA256SUMS`. The reviewer-gated job rechecks the tag and visibility, verifies those attestations and checksums, and stages a draft release. Review the draft before publishing it manually.
+For a new release, dispatch manually on main with the existing public release tag authorized by the workflow and version file. The workflow checks the canonical repository, visibility, and that the existing tag resolves to the workflow commit and matches VERSION. It builds Linux amd64, Linux arm64, and Windows amd64 with the candidate build settings, then generates GitHub build provenance attestations for the archives and `SHA256SUMS`. The reviewer-gated job rechecks the tag and visibility, verifies those attestations and checksums, and stages a draft release. Review the draft before publishing it manually.
 
 ## Verify and use a standalone archive
 
-Use a current GitHub CLI for provenance verification. Use the expected full commit SHA for the release tag if you have it through a trusted channel. The following example verifies a Linux amd64 asset and the checksum manifest against the official workflow.
+Download the Linux AMD64 archive and `SHA256SUMS` into the same directory. Use a current GitHub CLI to verify the attestation for each file against the official workflow, pinned v0.1.0 commit, and GitHub-hosted runners.
 
 ```sh
 archive=faultline_0.1.0_linux_amd64.tar.gz
 workflow=orivstelq/faultline/.github/workflows/public-release.yml
-gh attestation verify SHA256SUMS --repo orivstelq/faultline --signer-workflow "$workflow" --source-ref refs/heads/main
-gh attestation verify "$archive" --repo orivstelq/faultline --signer-workflow "$workflow" --source-ref refs/heads/main
+commit=e5cb82fa084c45b3aad253c17c9fb4640927582b
+for asset in SHA256SUMS "$archive"; do
+  gh attestation verify "$asset" --repo orivstelq/faultline --signer-workflow "$workflow" \
+    --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners || exit 1
+done
 sha256sum "$archive"
 # Compare the digest with the matching line in SHA256SUMS before extracting.
 tar -xzf "$archive"
@@ -54,7 +50,7 @@ cd faultline_0.1.0_linux_amd64
 ./faultline version
 ```
 
-When pinning the expected commit, add `--source-digest FULL_COMMIT_SHA` to both verification commands. A matching checksum checks integrity against the manifest. The attestation verifies GitHub workflow provenance for the bytes. Repeat builds establish reproducibility. For an internal candidate, use its authenticated Actions artifact and checksum manifest.
+A matching checksum checks integrity against the manifest. The attestation verifies GitHub workflow provenance for the bytes. Repeat builds establish reproducibility. For an internal candidate, use its authenticated Actions artifact and checksum manifest.
 
 On Windows, use the same attestation commands with `faultline_0.1.0_windows_amd64.zip` as the archive, then check the digest and extract in PowerShell.
 
