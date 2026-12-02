@@ -96,7 +96,9 @@ func TestEngineReportsRoundTrip(t *testing.T) {
 				defer server.Close()
 
 				width, timing := 1, ""
-				requestTimeout := "1s"
+				// These budgets bound a broken fixture. Only the explicit
+				// verification-timeout case measures a real request deadline.
+				requestTimeout := "10s"
 				if tt.stop == "verification timeout" {
 					requestTimeout = "200ms"
 				}
@@ -112,7 +114,7 @@ request:
 %sexecution:
   request_count: 2
   concurrency: %d
-%s  limits: {request_timeout: %s, overall_timeout: 2s, max_response_bytes: 64}
+%s  limits: {request_timeout: %s, overall_timeout: 30s, max_response_bytes: 64}
 `, server.URL, status.config, width, timing, requestTimeout)
 				if tt.evidence != "" {
 					input += "verification: {path: /state}\nstate_assertions: [{path: /ok, equals: true}]\n"
@@ -147,7 +149,9 @@ request:
 					verdict = execute.Pass
 				}
 				if r.Outcome != tt.outcome || r.Verification.Verdict != verdict || r.Verification.Reason != reason || r.ExitCode != exit {
-					t.Fatalf("got %s/%s/%s/%d, want %s/%s/%s/%d", r.Outcome, r.Verification.Verdict, r.Verification.Reason, r.ExitCode, tt.outcome, verdict, reason, exit)
+					t.Fatalf("got %s/%s/%s/%d, want %s/%s/%s/%d; execution reason: %q; deliveries: %+v; verification: %+v",
+						r.Outcome, r.Verification.Verdict, r.Verification.Reason, r.ExitCode, tt.outcome, verdict, reason, exit,
+						r.Reason, r.Deliveries, r.Verification)
 				}
 				if r.Outcome == execute.Completed {
 					want := map[string][2]string{

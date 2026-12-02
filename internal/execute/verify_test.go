@@ -84,7 +84,8 @@ func TestVerificationOutcomes(t *testing.T) {
 			}
 			if result.Outcome != Completed || result.Verification.Verdict != want.Verdict || result.Verification.Reason != want.Reason || result.Verification.Response != want.Response ||
 				result.Verification.Counts() != (AssertionCounts{tt.matched, tt.mismatched, tt.missing, len(s.StateAssertions) - tt.matched - tt.mismatched - tt.missing}) || gets.Load() != 1 {
-				t.Fatalf("got execution %s, verification %+v and %d GETs, want %+v and 1 GET", result.Outcome, result.Verification, gets.Load(), want)
+				t.Fatalf("got execution %s (%q), deliveries %+v, verification %+v and %d GETs, want %+v and 1 GET",
+					result.Outcome, result.Reason, result.Deliveries, result.Verification, gets.Load(), want)
 			}
 		})
 	}
@@ -124,10 +125,9 @@ func TestVerificationDeadlinesAndCancellation(t *testing.T) {
 		settings     []string
 		cancel       bool
 	}{
-		{"request timeout", "request_timeout", []string{"request_timeout: 1s", "request_timeout: 180ms"}, false},
+		{"request timeout", "request_timeout", []string{fixtureLimits, "request_timeout: 180ms, overall_timeout: 30s"}, false},
 		{"remaining overall budget", "overall_timeout", []string{
-			"concurrency: 1", "concurrency: 1\n  initial_delay: 150ms",
-			"request_timeout: 1s, overall_timeout: 2s", "request_timeout: 350ms, overall_timeout: 350ms",
+			fixtureLimits, "request_timeout: 350ms, overall_timeout: 350ms",
 		}, false},
 		{"canceled during GET", "canceled", nil, true},
 	}
