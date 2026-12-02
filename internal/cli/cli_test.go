@@ -33,7 +33,7 @@ request:
 execution:
   request_count: 2
   concurrency: 1
-  limits: {request_timeout: 1s, overall_timeout: 4s, max_response_bytes: 512}
+  limits: {request_timeout: 10s, overall_timeout: 30s, max_response_bytes: 512}
 `, target)
 	if withAssertions {
 		input += `verification:
@@ -120,7 +120,7 @@ func TestDryRunRedactsWithoutConnecting(t *testing.T) {
 	}
 	for _, want := range []string{
 		"method=POST headers=3 query=redacted body=redacted", "planned=2 attempted=0",
-		"concurrency=1 seed=-", "request_timeout_ns=1000000000",
+		"concurrency=1 seed=-", "request_timeout_ns=10000000000",
 		"verdict=NOT_EVALUATED configured=true assertions=1",
 	} {
 		if !strings.Contains(out.String(), want) {

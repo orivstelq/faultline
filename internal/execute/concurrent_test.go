@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -101,8 +102,7 @@ func TestConcurrentBatchesRespectWorkerLimit(t *testing.T) {
 		}
 		result := receive(t, resultCh)
 		if result.Outcome != Completed || result.PeakInFlight != width || len(result.Deliveries) != count {
-			t.Fatalf("got %s, peak %d, %d attempts, spread %s", result.Outcome, result.PeakInFlight,
-				len(result.Deliveries), result.MaxBatchDispatchSpread)
+			t.Fatalf("unexpected worker-limit result: %+v", result)
 		}
 		if len(arrivals) != 0 {
 			t.Fatal("observed additional deliveries")
@@ -155,9 +155,11 @@ func TestConcurrentPartialFailureStopsQueuedWork(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	// Keep the delayed slot behind the request budget while the handler gate
+	// orders the in-flight request and the oversized response.
 	s := scheduledScenario(t, server.URL, 7, 3, []string{
 		"done-1", "done-2", "done-3", "oversized", "in-flight", "delayed", "next-batch",
-	}, "  schedule: {delays: [0s, 0s, 0s, 0s, 0s, 1500ms, 0s]}\n")
+	}, "  schedule: {delays: [0s, 0s, 0s, 0s, 0s, 15s, 0s]}\n")
 	result := run(t, context.Background(), s)
 	receive(t, blockedCanceled)
 	if result.Outcome != Failed || result.Reason != "response_body_limit" || len(result.Deliveries) != 5 {
@@ -171,53 +173,97 @@ func TestConcurrentPartialFailureStopsQueuedWork(t *testing.T) {
 	}
 }
 
+// signaledDeadline lets the fixture expire the parent only after both
+// HTTP requests arrive. The real timers are covered in TestDeadlines.
+type signaledDeadline struct {
+	context.Context
+	expired <-chan struct{}
+}
+
+func (d signaledDeadline) Done() <-chan struct{} { return d.expired }
+
+func (d signaledDeadline) Err() error {
+	select {
+	case <-d.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestConcurrentCancellationAndDeadline(t *testing.T) {
 	tests := []struct {
-		name, settings string
-		cancel         bool
-		outcome        Outcome
-		reason         string
+		name, reason string
+		outcome      Outcome
 	}{
-		{"cancel", "  schedule: {delays: [0s, 0s, 1500ms, 0s]}\n", true, Canceled, "canceled"},
-		{"overall deadline", "  initial_delay: 200ms\n  schedule: {delays: [0s, 0s, 350ms, 0s]}\n",
-			false, Incomplete, "overall_timeout"},
+		{"cancel", "canceled", Canceled},
+		{"overall deadline", "overall_timeout", Incomplete},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			arrivals := make(chan struct{}, 4)
+			arrivals := make(chan string, 4)
 			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
-				if string(body) != "first" && string(body) != "second" {
-					t.Error("queued work was dispatched")
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("reading request body: %v", err)
 				}
-				arrivals <- struct{}{}
+				arrivals <- string(body)
 				<-r.Context().Done()
 			}))
 			defer server.Close()
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			var limits []string
-			if !tt.cancel {
-				limits = []string{"request_timeout: 1s, overall_timeout: 2s", "request_timeout: 500ms, overall_timeout: 500ms"}
+
+			var parent context.Context
+			var stop func()
+			if tt.outcome == Canceled {
+				parent, stop = context.WithCancel(context.Background())
+			} else {
+				expired := make(chan struct{})
+				parent = signaledDeadline{Context: context.Background(), expired: expired}
+				stop = sync.OnceFunc(func() { close(expired) })
 			}
-			s := scheduledScenario(t, server.URL, 4, 3, []string{"first", "second", "delayed", "next-batch"}, tt.settings, limits...)
+			// The queued slot stays outside the arrival watchdog. The
+			// arrivals select the phase rather than a real-time initial delay.
+			s := scheduledScenario(t, server.URL, 4, 3, []string{"first", "second", "delayed", "next-batch"},
+				"  schedule: {delays: [0s, 0s, 15s, 0s]}\n")
 			resultCh := make(chan Result, 1)
+			done := make(chan struct{})
+			defer func() {
+				stop()
+				<-done
+			}()
 			go func() {
-				result, err := Run(ctx, s)
+				defer close(done)
+				result, err := Run(parent, s)
 				if err != nil {
 					t.Error(err)
 				}
 				resultCh <- result
 			}()
-			receive(t, arrivals)
-			receive(t, arrivals)
-			if tt.cancel {
-				cancel()
+
+			watchdog := time.NewTimer(4 * time.Second)
+			defer watchdog.Stop()
+			seen := make(map[string]bool, 2)
+			for range 2 {
+				select {
+				case body := <-arrivals:
+					if (body != "first" && body != "second") || seen[body] {
+						t.Fatalf("duplicate or queued delivery reached the server: %q", body)
+					}
+					seen[body] = true
+				case result := <-resultCh:
+					t.Fatalf("execution ended before both requests arrived: %+v", result)
+				case <-watchdog.C:
+					t.Fatalf("only %d of two requests reached the server", len(seen))
+				}
 			}
+			stop()
 			result := receive(t, resultCh)
 			if result.Outcome != tt.outcome || result.Reason != tt.reason || len(result.Deliveries) != 2 ||
 				result.PeakInFlight != 2 || result.Deliveries[0].Error != tt.reason || result.Deliveries[1].Error != tt.reason {
 				t.Fatalf("unexpected result %+v", result)
+			}
+			if len(arrivals) != 0 {
+				t.Fatal("queued or later-batch request reached the server")
 			}
 		})
 	}
@@ -233,7 +279,7 @@ func TestConcurrentVerificationConditions(t *testing.T) {
 			"overlap_not_observed", false, Inconclusive},
 		{"window exceeded", "  dispatch_window: 1ms\n  schedule: {delays: [0s, 150ms]}\n",
 			"dispatch_window_exceeded", true, Inconclusive},
-		{"both conditions met", "  require_overlap: true\n  dispatch_window: 2s\n", "", true, Pass},
+		{"both conditions met", "  require_overlap: true\n  dispatch_window: 30s\n", "", true, Pass},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -12,13 +12,13 @@ import (
 
 func TestDeadlines(t *testing.T) {
 	tests := []struct {
-		name, settings string
-		outcome        Outcome
-		reason         string
+		name, limits string
+		outcome      Outcome
+		reason       string
 	}{
-		{"request", "limits: {request_timeout: 100ms, overall_timeout: 2s, max_response_bytes: 64}",
+		{"request", "request_timeout: 100ms, overall_timeout: 30s",
 			Failed, "request_timeout"},
-		{"overall", "initial_delay: 120ms\n  limits: {request_timeout: 240ms, overall_timeout: 240ms, max_response_bytes: 64}",
+		{"overall", "request_timeout: 240ms, overall_timeout: 240ms",
 			Incomplete, "overall_timeout"},
 	}
 	for _, tt := range tests {
@@ -30,7 +30,7 @@ func TestDeadlines(t *testing.T) {
 				<-r.Context().Done()
 			}))
 			defer server.Close()
-			s := parse(t, server.URL, "limits: {request_timeout: 1s, overall_timeout: 2s, max_response_bytes: 64}", tt.settings)
+			s := parse(t, server.URL, fixtureLimits, tt.limits)
 			result := run(t, context.Background(), s)
 			requireResult(t, result, tt.outcome, tt.reason, 1, http.StatusOK)
 		})
@@ -98,51 +98,58 @@ func TestDispatchRejectsElapsedDeadline(t *testing.T) {
 }
 
 func TestCancellation(t *testing.T) {
-	tests := []struct {
-		name, delays string
-		attempts     int
-	}{
-		{"initial delay", "  initial_delay: 1s\n", 0},
-		{"in flight", "", 1},
-		{"between requests", "  between_requests: 1s\n", 1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch tt.name {
-				case "in flight":
-					_, _ = io.Copy(io.Discard, r.Body)
-					cancel()
-					<-r.Context().Done()
-				case "between requests":
-					w.WriteHeader(http.StatusNoContent)
-				default:
-					t.Error("an initial-delay cancellation reached the server")
+	for _, phase := range []string{"initial delay", "between requests"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				plan := Plan{
+					Entries:     []PlanEntry{{ID: 1, Sequence: 1, Batch: 1}, {ID: 2, Sequence: 2, Batch: 2}},
+					Concurrency: 1,
 				}
-			}))
-			defer server.Close()
-			s := parse(t, server.URL, "  limits:", tt.delays+"  limits:")
-			switch tt.name {
-			case "initial delay":
-				timer := time.AfterFunc(25*time.Millisecond, cancel)
-				defer timer.Stop()
-			case "between requests":
-				// Cancel after the first response has had time to complete.
-				timer := time.AfterFunc(200*time.Millisecond, cancel)
-				defer timer.Stop()
-			}
-			result := run(t, ctx, s)
-			switch tt.name {
-			case "between requests":
-				if result.Outcome != Canceled || result.Reason != "canceled" || len(result.Deliveries) != 1 ||
-					result.Deliveries[0].Status != http.StatusNoContent || result.Deliveries[0].Error != "" {
-					t.Fatalf("between-request cancellation produced %+v", result)
+				attempts := 0
+				if phase == "initial delay" {
+					plan.InitialDelay = time.Second
+				} else {
+					plan.BetweenBatches = time.Second
+					attempts = 1
 				}
-			default:
-				requireResult(t, result, Canceled, "canceled", tt.attempts, 0)
-			}
+				var started int
+				var done bool
+				result := Result{Plan: plan}
+				go func() {
+					dispatch(ctx, ctx, time.Now(), &result, func(context.Context, PlanEntry) (Response, string) {
+						started++
+						return Response{Status: http.StatusNoContent, ReadComplete: true}, ""
+					})
+					done = true
+				}()
+				synctest.Wait()
+				if done || started != attempts {
+					t.Fatalf("expected dispatcher waiting in %s after %d attempts, got attempts=%d done=%t",
+						phase, attempts, started, done)
+				}
+				cancel()
+				synctest.Wait()
+				if !done || result.Outcome != Canceled || result.Reason != "canceled" || len(result.Deliveries) != attempts ||
+					(attempts == 1 && (result.Deliveries[0].Status != http.StatusNoContent ||
+						!result.Deliveries[0].ReadComplete || result.Deliveries[0].Error != "")) {
+					t.Fatalf("unexpected cancellation result: %+v", result)
+				}
+			})
 		})
 	}
+
+	t.Run("in flight", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			cancel()
+			<-r.Context().Done()
+		}))
+		defer server.Close()
+		result := run(t, ctx, parse(t, server.URL))
+		requireResult(t, result, Canceled, "canceled", 1, 0)
+	})
 }

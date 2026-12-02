@@ -17,6 +17,10 @@ import (
 	"github.com/orivstelq/faultline/internal/scenario"
 )
 
+// Functional HTTP fixtures use these budgets to bound a stalled request or
+// run. Tests of deadlines override them with the budget under test.
+const fixtureLimits = "request_timeout: 10s, overall_timeout: 30s"
+
 const scenarioYAML = `version: 1
 target: %s
 request:
@@ -30,7 +34,7 @@ request:
 execution:
   request_count: 2
   concurrency: 1
-  limits: {request_timeout: 1s, overall_timeout: 2s, max_response_bytes: 64}
+  limits: {` + fixtureLimits + `, max_response_bytes: 64}
 `
 
 func parse(t *testing.T, target string, replacements ...string) scenario.Scenario {
