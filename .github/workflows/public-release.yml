@@ -111,5 +111,5 @@ jobs:
           sha=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "$ref" "${ref}^{}" |
             awk -v ref="$ref" '$2 == ref { tag=$1 } $2 == ref "^{}" { peeled=$1 } END { print (peeled ? peeled : tag) }')
           test "$sha" = "$GITHUB_SHA"
-          gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --draft \
+          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "Faultline $RELEASE_TAG" --notes "Verify the checksums and GitHub build provenance before extracting an archive."
