@@ -1,6 +1,6 @@
 # Faultline documentation website
 
-The site renders Markdown from the repository and copies the original example YAML files and report schema into `site/dist/`. Site-specific copy lives in `site/content/`. The output uses HTML, CSS, and local images.
+The site builds its documentation pages directly from the repository’s Markdown, including `README.md` and the guides in `docs/`. It copies the original example YAML files and report schema into `site/dist/` alongside the generated HTML, CSS, and local images.
 
 ## Build and preview
 
